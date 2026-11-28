@@ -8,11 +8,11 @@ A native, minimal, ultra-fast macOS terminal emulator written in Rust with drop-
 
 ## Highlights
 
-- **Ultra-fast VT & Scrollback Engine (`crates/iterm-vt`)**
+- **Ultra-fast VT & Scrollback Engine (`crates/jterm-vt`)**
   - Hardware SIMD ASCII scanning (32-byte unrolled SSE2 on x86_64, 16-byte NEON 64-bit nibblemask on Apple Silicon)
   - Direct-to-scrollback bulk ASCII fast path, zero-`CsiParams` inline `SGR`/`CUP`/`EL`, O(1) `row_order` `DECSTBM` scroll rotation (`tmux`), and dual-tier 1-byte/char ASCII + 16-byte styled recycled-slab scrollback (100k lines in 13.78 MiB RAM)
   - Full `Cell` (16 B `align(16)`) + auto-GC'd side tables (`CellExtra` / hyperlinks / grapheme tails / inline images), Unicode combining marks & ZWJ emoji clusters, soft-wrap + scrollback pull-back resize reflow, DEC Special Graphics (`ESC ( 0` / `B`, `SO`/`SI`), `DCS tmux;` passthrough unwrapping, `OSC 4/6/7/8/9/10/11/12/52/133/777/1337`, `DECRQM`, `XTGETTCAP`, `DECSTR`, `DECSET 1004` FocusIn/Out, and `CSI 22/23 t` title stack
-- **Native Metal GPU Renderer (`crates/iterm-render`, `crates/iterm-app`)**
+- **Native Metal GPU Renderer (`crates/jterm-render`, `crates/jterm-app`)**
   - Dual-plane glyph atlas: `4096x4096 R8Unorm` monochrome text (1 B/px) + `1024x1024 RGBA8Unorm` Apple Color Emoji in a single instanced draw call
   - 3-permit GPU completion fence (`InFlightFence` + `MTLCommandBuffer.addCompletedHandler`) gating `TripleRingBuffer` persistent Metal buffers, with live hardware `GPUStartTime`/`GPUEndTime` telemetry (`Cmd+Opt+I` Performance HUD)
   - Scroll-invariant `row_gen` cache + lock-free incremental `PaneSnapshot` + lock-free L1 ASCII `AtlasEntry` lookup + collision-safe generational LRU shaper cache
@@ -22,7 +22,7 @@ A native, minimal, ultra-fast macOS terminal emulator written in Rust with drop-
   - **0.00 idle wakeups/sec**: zero permanent repeating `NSTimer`s and infinite kernel `poll(-1)` sleep across all idle PTY tabs/panes (enabling full macOS App Nap and deep Apple Silicon C-states)
   - **Zero GPU when occluded / minimized / hidden / background tabs**: checks `NSWindowOcclusionState::Visible`, skips Metal submits when inactive tabs or no-op PTY bursts produce zero visible changes, and repaints in `<1 ms` on reveal
   - **Honors macOS `reduceTransparency` & Low Power Mode**: respects `NSWorkspace.accessibilityDisplayShouldReduceTransparency()` live (full opaque surface bypassing `WindowServer` alpha-blending), adaptive 120 Hz / 60 Hz LPM / 30 Hz unfocused flood cap, and integrated low-power GPU selection (`MTLCopyAllDevices` + `isLowPower()` + `NSSupportsAutomaticGraphicsSwitching`)
-- **iTerm2 Compatibility & Native macOS UX (`crates/iterm-profile`, `crates/iterm-pty`, `crates/iterm-app`)**
+- **iTerm2 Compatibility & Native macOS UX (`crates/jterm-profile`, `crates/jterm-pty`, `crates/jterm-app`)**
   - Direct XML/binary `com.googlecode.iterm2.plist`, `DynamicProfiles/*.json`, and `.itermcolors` import (profiles, keymaps, Smart Selection Rules, Semantic History, Dracula+ & custom color presets)
   - Compact 26 pt unified titlebar tabs level with macOS traffic lights, split panes with drag dividers & inactive dimming, `Cmd+,` native Preferences panel, `Cmd+U` transparency toggle, `Cmd+F` inline search, right-click context menu, trackpad pinch-to-zoom, Carbon global hotkey, full `NSTextInputClient` IME (CJK, dead keys, Emoji picker), Left/Right Option separation, and Kitty keyboard protocol (`CSI u`)
   - Non-blocking async PTY `POLLOUT` write queue, zero-sleep 256 KiB reader, bounded `TransferQueue` with zero-dependency PTY-wrapped live `scp` progress HUD (`Cmd+Opt+L`), `OSC 1337;Artifact=` deterministic `Cmd+Click` downloads, `it2dl`/`imgcat`, and `Cmd+V` / drag-and-drop automatic SSH ControlMaster `scp` uploads
@@ -31,11 +31,11 @@ A native, minimal, ultra-fast macOS terminal emulator written in Rust with drop-
 
 | Crate | Purpose |
 | --- | --- |
-| `crates/iterm-profile` | iTerm2 XML/binary `.plist`, Dynamic Profiles JSON, and `.itermcolors` parser (profiles, color schemes, `Keyboard Map`, `GlobalKeyMap`, `Hotkey`, `Smart Selection Rules`, `Semantic History`). |
-| `crates/iterm-vt` | SIMD VT100/xterm/iTerm2 parser, `DCS tmux;` unwrapper, 16-byte `Cell`, O(1) `row_order` `ActiveGrid`, dual-tier recycled-slab `Scrollback`, auto-GC side tables, grapheme clusters, and resize reflow. |
-| `crates/iterm-pty` | POSIX PTY with iTerm2 env & launchd UTF-8 fallback, 256 KiB coalesced reader + non-blocking async `POLLOUT` writer, binary split-pane tree, multi-tab manager, and PTY-wrapped live-progress OpenSSH ControlMaster `scp` `TransferQueue`. |
-| `crates/iterm-render` | Dual R8/RGBA8 glyph atlas, scroll-invariant `row_gen` cache, lock-free incremental `PaneSnapshot`, procedural Box/Block/Braille/Powerline geometry, generational LRU shaper cache, and Metal shaders (`shaders/terminal.metal`). |
-| `crates/iterm-app` | Native macOS `NSApplication`/`NSWindow` delegates, `CAMetalLayer` Metal renderer, CoreText ligature shaper, `NSTextInputClient` IME, `Cmd+,` Preferences window, Carbon global hotkey, and cross-platform CLI/benchmark runner (`jterm`). |
+| `crates/jterm-profile` | iTerm2 XML/binary `.plist`, Dynamic Profiles JSON, and `.itermcolors` parser (profiles, color schemes, `Keyboard Map`, `GlobalKeyMap`, `Hotkey`, `Smart Selection Rules`, `Semantic History`). |
+| `crates/jterm-vt` | SIMD VT100/xterm/iTerm2 parser, `DCS tmux;` unwrapper, 16-byte `Cell`, O(1) `row_order` `ActiveGrid`, dual-tier recycled-slab `Scrollback`, auto-GC side tables, grapheme clusters, and resize reflow. |
+| `crates/jterm-pty` | POSIX PTY with iTerm2 env & launchd UTF-8 fallback, 256 KiB coalesced reader + non-blocking async `POLLOUT` writer, binary split-pane tree, multi-tab manager, and PTY-wrapped live-progress OpenSSH ControlMaster `scp` `TransferQueue`. |
+| `crates/jterm-render` | Dual R8/RGBA8 glyph atlas, scroll-invariant `row_gen` cache, lock-free incremental `PaneSnapshot`, procedural Box/Block/Braille/Powerline geometry, generational LRU shaper cache, and Metal shaders (`shaders/terminal.metal`). |
+| `crates/jterm-app` | Native macOS `NSApplication`/`NSWindow` delegates, `CAMetalLayer` Metal renderer, CoreText ligature shaper, `NSTextInputClient` IME, `Cmd+,` Preferences window, Carbon global hotkey, and cross-platform CLI/benchmark runner (`jterm`). |
 
 ## Measured Performance (Linux x86_64, `--release`)
 
@@ -61,16 +61,16 @@ A native, minimal, ultra-fast macOS terminal emulator written in Rust with drop-
 
 Download from GitHub Releases (`https://github.com/moomou/jterm/releases`):
 
-- **macOS Universal (`arm64` Apple Silicon + `x86_64` Intel)**: `JTerm-v0.1.26-macos-universal.zip` (or `.tar.gz`)
+- **macOS Universal (`arm64` Apple Silicon + `x86_64` Intel)**: `JTerm-v0.1.27-macos-universal.zip` (or `.tar.gz`)
   ```bash
-  unzip JTerm-v0.1.26-macos-universal.zip -d /Applications/
+  unzip JTerm-v0.1.27-macos-universal.zip -d /Applications/
   xattr -dr com.apple.quarantine /Applications/JTerm.app
   open /Applications/JTerm.app
   ```
-- **Linux x86_64** (CLI profile inspector, benchmark suite, and bundled shell integration): `jterm-v0.1.26-linux-x86_64.tar.gz`
+- **Linux x86_64** (CLI profile inspector, benchmark suite, and bundled shell integration): `jterm-v0.1.27-linux-x86_64.tar.gz`
   ```bash
-  tar -xzf jterm-v0.1.26-linux-x86_64.tar.gz
-  ./jterm-v0.1.26-linux-x86_64/jterm --benchmark
+  tar -xzf jterm-v0.1.27-linux-x86_64.tar.gz
+  ./jterm-v0.1.27-linux-x86_64/jterm --benchmark
   ```
 
 ### macOS Privacy & TCC Permissions (Screen Recording, Accessibility, etc.)

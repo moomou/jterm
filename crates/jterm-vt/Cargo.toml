@@ -1,0 +1,14 @@
+[package]
+name = "jterm-vt"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+base64.workspace = true
+bitflags.workspace = true
+image.workspace = true
+jterm-profile = { path = "../jterm-profile" }
+memchr.workspace = true
+regex-lite.workspace = true
+rustc-hash.workspace = true
+unicode-width.workspace = true

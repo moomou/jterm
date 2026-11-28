@@ -1,15 +1,15 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/iterm-profile",
-    "crates/iterm-vt",
-    "crates/iterm-pty",
-    "crates/iterm-render",
-    "crates/iterm-app",
+    "crates/jterm-profile",
+    "crates/jterm-vt",
+    "crates/jterm-pty",
+    "crates/jterm-render",
+    "crates/jterm-app",
 ]
 
 [workspace.package]
-version = "0.1.26"
+version = "0.1.27"
 edition = "2021"
 license = "MIT"
 authors = ["moomou"]

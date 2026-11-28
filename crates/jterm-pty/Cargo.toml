@@ -1,0 +1,13 @@
+[package]
+name = "jterm-pty"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+crossbeam-channel.workspace = true
+jterm-profile = { path = "../jterm-profile" }
+jterm-vt = { path = "../jterm-vt" }
+libc.workspace = true
+log.workspace = true
+parking_lot.workspace = true
+thiserror.workspace = true

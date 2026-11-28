@@ -34,7 +34,7 @@ print_st() {
   fi
 }
 
-HOST_SPEC="${ITERM_ARTIFACT_HOST:-${USER}@$(hostname -f 2>/dev/null || hostname)}"
+HOST_SPEC="${JTERM_ARTIFACT_HOST:-${ITERM_ARTIFACT_HOST:-${USER}@$(hostname -f 2>/dev/null || hostname)}}"
 HOST_B64="$(printf '%s' "$HOST_SPEC" | b64_nowrap)"
 
 for target in "$@"; do

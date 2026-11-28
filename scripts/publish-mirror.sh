@@ -7,7 +7,7 @@ set -euo pipefail
 # Usage:
 #   ./scripts/publish-mirror.sh <tag> [owner/repo]
 # Example:
-#   ./scripts/publish-mirror.sh v0.1.21
+#   ./scripts/publish-mirror.sh v0.1.27
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 TAG="${1:-}"

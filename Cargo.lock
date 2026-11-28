@@ -314,84 +314,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a6cb138bb79a146c1bd460005623e142ef0181e3d0219cb493e02f7d08a35695"
 
 [[package]]
-name = "iterm-app"
-version = "0.1.26"
-dependencies = [
- "base64",
- "block2",
- "crossbeam-channel",
- "dispatch2",
- "env_logger",
- "image",
- "iterm-profile",
- "iterm-pty",
- "iterm-render",
- "iterm-vt",
- "libc",
- "log",
- "objc2",
- "objc2-app-kit",
- "objc2-core-foundation",
- "objc2-core-graphics",
- "objc2-core-text",
- "objc2-core-video",
- "objc2-foundation",
- "objc2-metal",
- "objc2-quartz-core",
- "parking_lot",
- "rustc-hash",
- "unicode-width",
-]
-
-[[package]]
-name = "iterm-profile"
-version = "0.1.26"
-dependencies = [
- "plist",
- "regex-lite",
- "serde",
- "serde_json",
- "thiserror",
-]
-
-[[package]]
-name = "iterm-pty"
-version = "0.1.26"
-dependencies = [
- "crossbeam-channel",
- "iterm-profile",
- "iterm-vt",
- "libc",
- "log",
- "parking_lot",
- "thiserror",
-]
-
-[[package]]
-name = "iterm-render"
-version = "0.1.26"
-dependencies = [
- "iterm-profile",
- "iterm-vt",
- "parking_lot",
- "rustc-hash",
-]
-
-[[package]]
-name = "iterm-vt"
-version = "0.1.26"
-dependencies = [
- "base64",
- "bitflags",
- "image",
- "iterm-profile",
- "memchr",
- "regex-lite",
- "rustc-hash",
- "unicode-width",
-]
-
-[[package]]
 name = "itoa"
 version = "1.0.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -430,6 +352,84 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "jterm-app"
+version = "0.1.27"
+dependencies = [
+ "base64",
+ "block2",
+ "crossbeam-channel",
+ "dispatch2",
+ "env_logger",
+ "image",
+ "jterm-profile",
+ "jterm-pty",
+ "jterm-render",
+ "jterm-vt",
+ "libc",
+ "log",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
+ "objc2-core-text",
+ "objc2-core-video",
+ "objc2-foundation",
+ "objc2-metal",
+ "objc2-quartz-core",
+ "parking_lot",
+ "rustc-hash",
+ "unicode-width",
+]
+
+[[package]]
+name = "jterm-profile"
+version = "0.1.27"
+dependencies = [
+ "plist",
+ "regex-lite",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
+name = "jterm-pty"
+version = "0.1.27"
+dependencies = [
+ "crossbeam-channel",
+ "jterm-profile",
+ "jterm-vt",
+ "libc",
+ "log",
+ "parking_lot",
+ "thiserror",
+]
+
+[[package]]
+name = "jterm-render"
+version = "0.1.27"
+dependencies = [
+ "jterm-profile",
+ "jterm-vt",
+ "parking_lot",
+ "rustc-hash",
+]
+
+[[package]]
+name = "jterm-vt"
+version = "0.1.27"
+dependencies = [
+ "base64",
+ "bitflags",
+ "image",
+ "jterm-profile",
+ "memchr",
+ "regex-lite",
+ "rustc-hash",
+ "unicode-width",
 ]
 
 [[package]]

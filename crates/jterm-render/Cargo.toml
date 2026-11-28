@@ -1,0 +1,10 @@
+[package]
+name = "jterm-render"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+jterm-profile = { path = "../jterm-profile" }
+jterm-vt = { path = "../jterm-vt" }
+parking_lot.workspace = true
+rustc-hash.workspace = true

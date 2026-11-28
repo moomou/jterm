@@ -19,7 +19,7 @@ __jterm_osc_end() {
 
 __jterm_report_state() {
   local rc=$?
-  local h="${iterm2_hostname:-$(hostname -f 2>/dev/null || hostname)}"
+  local h="${jterm_hostname:-${iterm2_hostname:-$(hostname -f 2>/dev/null || hostname)}}"
   __jterm_osc_begin; printf '133;D;%d' "$rc"; __jterm_osc_end
   __jterm_osc_begin; printf '1337;RemoteHost=%s@%s' "$USER" "$h"; __jterm_osc_end
   __jterm_osc_begin; printf '1337;CurrentDir=%s' "$PWD"; __jterm_osc_end
