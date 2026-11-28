@@ -356,7 +356,7 @@ dependencies = [
 
 [[package]]
 name = "jterm-app"
-version = "0.1.27"
+version = "0.1.28"
 dependencies = [
  "base64",
  "block2",
@@ -386,7 +386,7 @@ dependencies = [
 
 [[package]]
 name = "jterm-profile"
-version = "0.1.27"
+version = "0.1.28"
 dependencies = [
  "plist",
  "regex-lite",
@@ -397,7 +397,7 @@ dependencies = [
 
 [[package]]
 name = "jterm-pty"
-version = "0.1.27"
+version = "0.1.28"
 dependencies = [
  "crossbeam-channel",
  "jterm-profile",
@@ -410,7 +410,7 @@ dependencies = [
 
 [[package]]
 name = "jterm-render"
-version = "0.1.27"
+version = "0.1.28"
 dependencies = [
  "jterm-profile",
  "jterm-vt",
@@ -420,7 +420,7 @@ dependencies = [
 
 [[package]]
 name = "jterm-vt"
-version = "0.1.27"
+version = "0.1.28"
 dependencies = [
  "base64",
  "bitflags",
