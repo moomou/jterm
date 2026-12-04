@@ -166,7 +166,7 @@ impl PaneTree {
         if let Some(new_root) = remove(&mut self.root, target) {
             self.root = new_root;
         }
-        if self.zoomed == Some(target) {
+        if self.zoomed == Some(target) || self.pane_count() <= 1 {
             self.zoomed = None;
         }
         let all = self.sessions();
@@ -174,6 +174,22 @@ impl PaneTree {
             self.active = *all.first()?;
         }
         Some(self.active)
+    }
+
+    /// True when a split pane is currently maximized inside a multi-pane tab.
+    pub fn is_zoomed(&self) -> bool {
+        self.zoomed.is_some() && self.pane_count() > 1
+    }
+
+    /// Return `(1_based_pane_index, total_panes)` when a split pane is maximized.
+    pub fn zoomed_position(&self) -> Option<(usize, usize)> {
+        let z = self.zoomed?;
+        let sessions = self.sessions();
+        if sessions.len() <= 1 {
+            return None;
+        }
+        let idx = sessions.iter().position(|&id| id == z).unwrap_or(0) + 1;
+        Some((idx, sessions.len()))
     }
 
     pub fn toggle_zoom(&mut self) {
@@ -350,6 +366,9 @@ impl PaneTree {
             (pos + list.len() - 1) % list.len()
         };
         self.active = list[next];
+        if self.zoomed.is_some() {
+            self.zoomed = Some(self.active);
+        }
         self.active
     }
 

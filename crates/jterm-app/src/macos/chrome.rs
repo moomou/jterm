@@ -29,11 +29,33 @@ impl TerminalWindowState {
         (TITLEBAR_HEIGHT_PT * self.scale_factor).round()
     }
 
-    pub(crate) fn tab_strip_bounds_px(&self, vp_w: f32) -> (f32, f32, f32) {
-        let left = (TRAFFIC_LIGHT_INSET_PT * self.scale_factor).round();
-        let plus_w = (NEW_TAB_BTN_WIDTH_PT * self.scale_factor).round();
-        let right = (vp_w - plus_w - 6.0 * self.scale_factor).max(left + 40.0);
-        (left, right, plus_w)
+    /// Compute pixel bounds `(x, width, label)` of the clickable `ZOOM idx/total` badge
+    /// in the unified titlebar when the active tab has a maximized split pane.
+    pub(crate) fn zoom_badge_bounds_px(&self, vp_w: f32) -> Option<(f32, f32, String)> {
+        let (idx, total) = self.tabs.try_active_tab()?.panes.zoomed_position()?;
+        let label = format!("ZOOM {idx}/{total}");
+        let m = self.ui_shaper.metrics();
+        let s = self.scale_factor;
+        let plus_w = (NEW_TAB_BTN_WIDTH_PT * s).round();
+        let plus_x = (vp_w - plus_w - 3.0 * s).max((TRAFFIC_LIGHT_INSET_PT * s).round() + 40.0);
+        let badge_w = (label.chars().count() as f32 * m.cell_width + 14.0 * s).round();
+        let badge_x = (plus_x - badge_w - 5.0 * s).max((TRAFFIC_LIGHT_INSET_PT * s).round() + 24.0);
+        Some((badge_x, badge_w, label))
+    }
+
+    /// Return `(strip_left, strip_right, plus_x, plus_w)` for the unified titlebar/tab strip.
+    /// Automatically reserves room for the `ZOOM idx/total` pill when a split pane is maximized.
+    pub(crate) fn tab_strip_bounds_px(&self, vp_w: f32) -> (f32, f32, f32, f32) {
+        let s = self.scale_factor;
+        let left = (TRAFFIC_LIGHT_INSET_PT * s).round();
+        let plus_w = (NEW_TAB_BTN_WIDTH_PT * s).round();
+        let plus_x = (vp_w - plus_w - 3.0 * s).max(left + 40.0);
+        let right = if let Some((badge_x, _, _)) = self.zoom_badge_bounds_px(vp_w) {
+            (badge_x - 5.0 * s).max(left + 24.0)
+        } else {
+            (plus_x - 3.0 * s).max(left + 40.0)
+        };
+        (left, right, plus_x, plus_w)
     }
 
     pub(crate) fn pane_area_rect(&self, vp_w: f32, vp_h: f32) -> PaneRect {
@@ -112,7 +134,7 @@ impl TerminalWindowState {
                 _pad: [0.0; 2],
             });
 
-            let (strip_left, strip_right, plus_w) = self.tab_strip_bounds_px(vp_w);
+            let (strip_left, strip_right, plus_x, plus_w) = self.tab_strip_bounds_px(vp_w);
             let strip_w = (strip_right - strip_left).max(1.0);
             let n = self.tabs.tabs.len().max(1);
             let show_pills = !self.app_cfg.hide_tab_bar_when_single || n > 1;
@@ -126,6 +148,7 @@ impl TerminalWindowState {
                 let gap = (3.0 * self.scale_factor).round();
                 for (idx, tab) in self.tabs.tabs.iter().enumerate() {
                     let is_active = idx == self.tabs.active_index;
+                    let is_tab_zoomed = tab.panes.is_zoomed();
                     let base_color = if let Some(c) = tab.tab_color {
                         let k = if is_active { 0.85 } else { 0.42 };
                         [c.r * k, c.g * k, c.b * k, 0.92]
@@ -143,7 +166,23 @@ impl TerminalWindowState {
                         param: 5.0 * self.scale_factor,
                         _pad: [0.0; 2],
                     });
-                    let label = format!("{}: {}", idx + 1, tab.title);
+                    // Subtle warm amber top bar on any tab that currently has a maximized split pane
+                    if is_tab_zoomed {
+                        let accent_h = (2.0 * self.scale_factor).max(2.0);
+                        let inset = (6.0 * self.scale_factor).min(tw * 0.25);
+                        self.batches.overlay_quads.push(QuadInstance {
+                            rect: [tx + inset, pad_y, (tw - inset * 2.0).max(4.0), accent_h],
+                            color: [0.96, 0.68, 0.18, if is_active { 0.96 } else { 0.68 }],
+                            mode: 0,
+                            param: 0.0,
+                            _pad: [0.0; 2],
+                        });
+                    }
+                    let label = if is_tab_zoomed {
+                        format!("{}: {} [Z]", idx + 1, tab.title)
+                    } else {
+                        format!("{}: {}", idx + 1, tab.title)
+                    };
                     let max_chars = ((tw - 14.0 * self.scale_factor) / m.cell_width)
                         .floor()
                         .max(1.0) as usize;
@@ -190,8 +229,30 @@ impl TerminalWindowState {
                 );
             }
 
+            // Clickable `ZOOM idx/total` pill badge when active tab's split pane is maximized!
+            if let Some((bx, bw, zlabel)) = self.zoom_badge_bounds_px(vp_w) {
+                self.batches.overlay_quads.push(QuadInstance {
+                    rect: [bx, pad_y, bw, pill_h],
+                    color: [0.96, 0.68, 0.18, 0.94],
+                    mode: 3,
+                    param: 5.0 * self.scale_factor,
+                    _pad: [0.0; 2],
+                });
+                let zlen = zlabel.chars().count();
+                let ztx = bx + ((bw - zlen as f32 * m.cell_width) * 0.5).max(4.0);
+                render_ui_string(
+                    &zlabel,
+                    zlen,
+                    ztx,
+                    text_y,
+                    [0.08, 0.09, 0.11, 1.0],
+                    &mut self.ui_shaper,
+                    &self.atlas,
+                    &mut self.batches.overlay_glyphs,
+                );
+            }
+
             // `+` New Tab button on right end of unified titlebar
-            let plus_x = strip_right + 3.0 * self.scale_factor;
             self.batches.overlay_quads.push(QuadInstance {
                 rect: [plus_x, pad_y, plus_w, pill_h],
                 color: [1.0, 1.0, 1.0, 0.08],
@@ -210,6 +271,43 @@ impl TerminalWindowState {
                 &self.atlas,
                 &mut self.batches.overlay_glyphs,
             );
+        }
+
+        // Subtle luminous amber frame around the maximized split pane viewport so zoom state
+        // is unmistakably visible even in peripheral vision without obscuring any terminal text!
+        if self.tabs.try_active_tab().is_some_and(|t| t.panes.is_zoomed()) {
+            let b = (2.0 * self.scale_factor).max(2.0);
+            let frame_col = [0.96, 0.68, 0.18, 0.72];
+            let area = self.pane_area_rect(vp_w, vp_h);
+            // Top, bottom, left, right borders of the pane area
+            self.batches.overlay_quads.push(QuadInstance {
+                rect: [area.x, area.y, area.width, b],
+                color: frame_col,
+                mode: 0,
+                param: 0.0,
+                _pad: [0.0; 2],
+            });
+            self.batches.overlay_quads.push(QuadInstance {
+                rect: [area.x, area.y + area.height - b, area.width, b],
+                color: frame_col,
+                mode: 0,
+                param: 0.0,
+                _pad: [0.0; 2],
+            });
+            self.batches.overlay_quads.push(QuadInstance {
+                rect: [area.x, area.y + b, b, (area.height - b * 2.0).max(0.0)],
+                color: frame_col,
+                mode: 0,
+                param: 0.0,
+                _pad: [0.0; 2],
+            });
+            self.batches.overlay_quads.push(QuadInstance {
+                rect: [area.x + area.width - b, area.y + b, b, (area.height - b * 2.0).max(0.0)],
+                color: frame_col,
+                mode: 0,
+                param: 0.0,
+                _pad: [0.0; 2],
+            });
         }
 
         // Inline IME preedit / marked text overlay (CJK, dead keys, press-and-hold accents)

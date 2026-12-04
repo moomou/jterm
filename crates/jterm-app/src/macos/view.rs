@@ -385,11 +385,18 @@ define_class!(
             // Unified titlebar/tab bar interaction (level with red/yellow/green traffic lights!)
             let tab_h = st.tab_bar_height_px();
             if tab_h > 0.0 && py < tab_h {
-                let (strip_left, strip_right, _) = st.tab_strip_bounds_px(vp_w);
-                if px >= strip_right {
+                let (strip_left, strip_right, plus_x, _) = st.tab_strip_bounds_px(vp_w);
+                if px >= plus_x {
                     st.handle_command(UiCommand::NewTab, vp_w, vp_h);
                     st.render_if_needed(vp_w, vp_h);
                     return;
+                }
+                if let Some((bx, bw, _)) = st.zoom_badge_bounds_px(vp_w) {
+                    if px >= bx && px <= bx + bw {
+                        st.handle_command(UiCommand::ToggleZoomPane, vp_w, vp_h);
+                        st.render_if_needed(vp_w, vp_h);
+                        return;
+                    }
                 }
                 let n = st.tabs.tabs.len();
                 let show_pills = !st.app_cfg.hide_tab_bar_when_single || n > 1;

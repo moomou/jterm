@@ -612,12 +612,20 @@ impl TerminalWindowState {
             }
             UiCommand::NextPane => {
                 let prev = active_id;
+                let was_zoomed = self.tabs.active_tab().panes.is_zoomed();
                 self.tabs.active_tab_mut().panes.cycle_pane(true);
+                if was_zoomed {
+                    self.layout_and_resize_ptys(vp_w, vp_h);
+                }
                 self.notify_pane_focus_transition(prev);
             }
             UiCommand::PrevPane => {
                 let prev = active_id;
+                let was_zoomed = self.tabs.active_tab().panes.is_zoomed();
                 self.tabs.active_tab_mut().panes.cycle_pane(false);
+                if was_zoomed {
+                    self.layout_and_resize_ptys(vp_w, vp_h);
+                }
                 self.notify_pane_focus_transition(prev);
             }
             UiCommand::NextTab => {

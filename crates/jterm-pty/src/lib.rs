@@ -72,16 +72,32 @@ mod tests {
         let focused = tree.focus_direction(FocusDirection::Left, bounds);
         assert_eq!(focused, s1);
 
-        // Zoom focuses only active pane
+        // Zoom focuses only active pane and reports zoomed state & 1-based ordinal
+        assert!(!tree.is_zoomed());
+        assert_eq!(tree.zoomed_position(), None);
         tree.toggle_zoom();
+        assert!(tree.is_zoomed());
+        assert_eq!(tree.zoomed_position(), Some((1, 3)));
         let (zpanes, zdivs) = tree.layout(bounds, 2.0);
         assert_eq!(zpanes.len(), 1);
         assert_eq!(zpanes[0].0, s1);
         assert!(zdivs.is_empty());
 
-        // Closing s2 keeps s1 & s3
+        // Cycling panes while zoomed advances the maximized pane so focus stays visible
+        assert_eq!(tree.cycle_pane(true), s2);
+        assert_eq!(tree.zoomed_position(), Some((2, 3)));
+        let (zpanes2, _) = tree.layout(bounds, 2.0);
+        assert_eq!(zpanes2[0].0, s2);
+
+        // Closing zoomed s2 restores unzoomed state; closing s3 leaves 1 pane unzoomed
         assert!(tree.close(s2).is_some());
         assert_eq!(tree.pane_count(), 2);
+        assert!(!tree.is_zoomed());
+        tree.toggle_zoom();
+        assert!(tree.is_zoomed());
+        assert!(tree.close(s3).is_some());
+        assert_eq!(tree.pane_count(), 1);
+        assert!(!tree.is_zoomed());
     }
 
     #[test]
