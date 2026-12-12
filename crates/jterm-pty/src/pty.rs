@@ -212,6 +212,16 @@ impl PtyHandle {
         self.child_pid
     }
 
+    #[inline]
+    pub fn foreground_pgid(&self) -> Option<libc::pid_t> {
+        let pg = unsafe { libc::tcgetpgrp(self.master.as_raw_fd()) };
+        if pg > 0 {
+            Some(pg)
+        } else {
+            None
+        }
+    }
+
     pub fn resize(&self, size: PtySize) -> io::Result<()> {
         let ws = libc::winsize {
             ws_row: size.rows,

@@ -1,3 +1,4 @@
+use crate::proc_info::{inspect_pty_runtime, PtyRuntimeInfo};
 use crate::pty::{PtyError, PtyHandle, PtySize, PtySpawnConfig};
 use jterm_profile::Profile;
 use jterm_vt::{TerminalEvent, TerminalScreen};
@@ -260,6 +261,12 @@ impl TerminalSession {
     pub fn child_pid(&self) -> libc::pid_t {
         self.pty.child_pid()
     }
+
+    /// Inspect live PTY foreground process locality (Local / RemoteTransport / LocalMultiplexer)
+    /// and current working directory.
+    pub fn runtime_info(&self) -> PtyRuntimeInfo {
+        inspect_pty_runtime(self.pty.master_fd(), self.pty.child_pid())
+    }
 }
 
 impl Drop for TerminalSession {
@@ -325,6 +332,8 @@ fn run_coalesced_reader(
     on_wake: Option<WakeCallback>,
 ) {
     let master_fd = pty.master_fd();
+    let child_pid = pty.child_pid();
+    let mut was_in_child_process = false;
     let mut buf = vec![0u8; GATHER_BUF_SIZE];
 
     loop {
@@ -425,6 +434,18 @@ fn run_coalesced_reader(
         if total > 0 {
             let writebacks: Vec<Vec<u8>> = {
                 let mut s = screen.lock();
+                if s.current_host_id != 0 {
+                    if let Some(fg) = pty.foreground_pgid() {
+                        if fg != child_pid {
+                            was_in_child_process = true;
+                        } else if was_in_child_process {
+                            was_in_child_process = false;
+                            s.clear_current_host();
+                        }
+                    }
+                } else {
+                    was_in_child_process = false;
+                }
                 s.feed(&buf[..total]);
                 if s.events.is_empty() {
                     Vec::new()

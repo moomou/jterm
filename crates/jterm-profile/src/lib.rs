@@ -8,8 +8,9 @@ pub use colors::{ColorScheme, Rgba};
 pub use keymap::{modifiers, HotkeyConfig, KeyAction, KeyCombo, KeyMap, OptionKeyMode};
 pub use plist_import::{AppConfig, CursorStyle, FontSpec, InitialDirectory, Profile, ProfileError};
 pub use semantic_history::{
-    resolve_semantic_target, split_path_line_col, RemoteArtifact, SemanticHistoryAction,
-    SemanticHistoryConfig, SemanticTarget,
+    extract_clicked_token, is_local_hostname, resolve_semantic_target,
+    resolve_semantic_target_with_hosts, split_path_line_col, RemoteArtifact,
+    SemanticHistoryAction, SemanticHistoryConfig, SemanticTarget,
 };
 pub use smart_selection::{
     default_smart_selection_rules, is_word_char, SmartSelectionMatch, SmartSelectionPrecision,
@@ -160,6 +161,98 @@ mod tests {
                 col: Some(7),
             })
         );
+    }
+
+    #[test]
+    fn local_hostname_matching_handles_dot_local_fqdn_loopback_and_remote() {
+        let locals = vec!["m3air.local".to_string(), "m3air.lan".to_string()];
+        assert!(is_local_hostname("moomou@m3air.local", &locals));
+        assert!(is_local_hostname("moomou@m3air", &locals));
+        assert!(is_local_hostname("M3AIR.LOCAL.", &locals));
+        assert!(is_local_hostname("m3air.lan", &locals));
+        assert!(is_local_hostname("localhost", &locals));
+        assert!(is_local_hostname("127.0.0.1", &locals));
+        assert!(is_local_hostname("::1", &locals));
+
+        assert!(!is_local_hostname("moomou@moomoutu", &locals));
+        assert!(!is_local_hostname("m3air.prod.example.com", &locals));
+
+        // Local explicit artifact and local file:// URL resolve to LocalFile (`open`), not SCP.
+        let local_art = RemoteArtifact {
+            host: "moomou@m3air".into(),
+            port: None,
+            abs_path: "/Users/moomou/shot.png".into(),
+            conn_id: None,
+            kind: None,
+            size: None,
+            start_col: 0,
+            end_col: 8,
+        };
+        assert_eq!(
+            resolve_semantic_target_with_hosts(
+                "shot.png",
+                None,
+                Some(&local_art),
+                Some("moomou@m3air"),
+                &locals,
+                Some("/Users/moomou"),
+            ),
+            Some(SemanticTarget::LocalFile {
+                path: std::path::PathBuf::from("/Users/moomou/shot.png"),
+                line: None,
+                col: None,
+            })
+        );
+        assert_eq!(
+            resolve_semantic_target_with_hosts(
+                "shot",
+                Some("file:///Users/moomou/My%20Shot.png"),
+                None,
+                None,
+                &locals,
+                None,
+            ),
+            Some(SemanticTarget::LocalFile {
+                path: std::path::PathBuf::from("/Users/moomou/My Shot.png"),
+                line: None,
+                col: None,
+            })
+        );
+        assert_eq!(
+            resolve_semantic_target_with_hosts(
+                "shot",
+                Some("file://moomoutu/home/moomou/out.png"),
+                None,
+                None,
+                &locals,
+                None,
+            ),
+            Some(SemanticTarget::InferredRemoteFile {
+                host: "moomoutu".into(),
+                remote_path: "/home/moomou/out.png".into(),
+                line: None,
+                col: None,
+            })
+        );
+    }
+
+    #[test]
+    fn extract_clicked_token_preserves_special_path_chars_quotes_urls_and_ignores_spaces() {
+        let sel = SmartSelector::new(&default_smart_selection_rules());
+        let line = "see /Users/moomou/dev/c++/out+1@2x.png:42:7 and \"/Users/moomou/My File.png\"";
+        let path_pos = line.find("c++").unwrap();
+        assert_eq!(
+            extract_clicked_token(line, path_pos, &sel, "/-+\\~_."),
+            "/Users/moomou/dev/c++/out+1@2x.png:42:7"
+        );
+        let quoted_space = line.find("My File").unwrap() + 2;
+        assert_eq!(
+            extract_clicked_token(line, quoted_space, &sel, "/-+\\~_."),
+            "\"/Users/moomou/My File.png\""
+        );
+        // Clicking whitespace between tokens or past end of line returns empty token.
+        assert_eq!(extract_clicked_token(line, 3, &sel, "/-+\\~_."), "");
+        assert_eq!(extract_clicked_token(line, line.len(), &sel, "/-+\\~_."), "");
     }
 
     #[test]

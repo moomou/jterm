@@ -1,5 +1,6 @@
 pub mod download;
 pub mod pane_tree;
+pub mod proc_info;
 pub mod pty;
 pub mod session;
 pub mod tabs;
@@ -12,6 +13,9 @@ pub use download::{
     UploadStatus,
 };
 pub use pane_tree::{DividerRect, FocusDirection, PaneNode, PaneRect, PaneTree, SplitAxis};
+pub use proc_info::{
+    inspect_pty_runtime, parse_macos_procargs2, parse_ssh_argv, PtyRuntimeInfo, PtySessionLocality,
+};
 pub use pty::{PtyError, PtyHandle, PtySize, PtySpawnConfig};
 pub use session::{SessionId, TerminalSession, WakeCallback};
 pub use tabs::{TabId, TabManager, TabState};
@@ -198,5 +202,67 @@ mod tests {
         assert_eq!(q.active_count(), 0);
         q.clear_finished();
         assert!(q.snapshots().is_empty());
+    }
+
+    #[test]
+    fn parses_ssh_argv_and_macos_procargs2_accurately() {
+        let s = |xs: &[&str]| xs.iter().map(|v| (*v).to_string()).collect::<Vec<_>>();
+        assert_eq!(parse_ssh_argv(&s(&["ssh", "moomoutu"])), (Some("moomoutu".into()), None));
+        assert_eq!(
+            parse_ssh_argv(&s(&["/usr/bin/ssh", "-tt", "-p", "2222", "moomou@moomoutu", "amux", "a"])),
+            (Some("moomou@moomoutu".into()), Some(2222))
+        );
+        assert_eq!(
+            parse_ssh_argv(&s(&["ssh", "-Atp2200", "-l", "alice", "-i", "/tmp/k", "gpu-box"])),
+            (Some("alice@gpu-box".into()), Some(2200))
+        );
+        assert_eq!(
+            parse_ssh_argv(&s(&["ssh", "ssh://bob@remote.example:2222"])),
+            (Some("bob@remote.example".into()), Some(2222))
+        );
+        assert_eq!(parse_ssh_argv(&s(&["ssh", "-V"])), (None, None));
+
+        // Synthesize a macOS KERN_PROCARGS2 buffer: argc(i32) + exec_path + NUL padding + argv[0..argc] + env
+        let mut raw = Vec::new();
+        raw.extend_from_slice(&3i32.to_ne_bytes());
+        raw.extend_from_slice(b"/usr/bin/ssh\0\0\0\0");
+        raw.extend_from_slice(b"ssh\0-t\0moomoutu\0PATH=/usr/bin\0");
+        assert_eq!(
+            parse_macos_procargs2(&raw),
+            Some(s(&["ssh", "-t", "moomoutu"]))
+        );
+    }
+
+    #[test]
+    fn live_pty_runtime_info_reports_local_locality_and_cwd() {
+        let tmp_dir = std::env::temp_dir().join(format!("jterm-cwd-test-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp_dir);
+        let canonical = std::fs::canonicalize(&tmp_dir).unwrap_or_else(|_| tmp_dir.clone());
+
+        let mut prof = Profile::default();
+        prof.custom_command = Some(format!(
+            "/bin/sh -c 'cd \"{}\" && echo READY && sleep 2'",
+            canonical.display()
+        ));
+        let session = TerminalSession::spawn(prof, PtySize::default(), None, None)
+            .expect("spawn pty session");
+
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline {
+            if session.screen.lock().primary.row_text(0).contains("READY") {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        let info = session.runtime_info();
+        assert_eq!(info.locality, PtySessionLocality::Local);
+        assert_eq!(
+            info.foreground_cwd
+                .as_deref()
+                .and_then(|p| std::fs::canonicalize(p).ok()),
+            Some(canonical)
+        );
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }

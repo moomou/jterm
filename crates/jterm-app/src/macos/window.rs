@@ -8,7 +8,9 @@
 
 use crate::input_logic::{sanitize_find_paste, UiCommand};
 use crate::macos::app::{schedule_main_wakeup, schedule_main_wakeup_after};
-use crate::macos::chrome::{get_local_hostname, make_ui_chrome_shaper, DIVIDER_WIDTH_PT};
+use crate::macos::chrome::{
+    get_local_hostname, get_local_hostnames, make_ui_chrome_shaper, DIVIDER_WIDTH_PT,
+};
 use crate::macos::clipboard::{
     read_clipboard, read_clipboard_content, write_clipboard, ClipboardContent,
 };
@@ -276,15 +278,30 @@ impl TerminalWindowState {
     fn active_cwd_for_recycle(&self) -> Option<String> {
         let active_id = self.tabs.try_active_session()?;
         let sess = self.sessions.get(&active_id)?;
-        let s = sess.screen.lock();
-        // Only recycle CWD if the active session is local (not remote SSH)
-        if let Some(rh) = s.current_host() {
-            let h = rh.split('@').next_back().unwrap_or(rh);
-            if !h.is_empty() && !h.eq_ignore_ascii_case(&self.local_hostname) {
-                return None;
-            }
+        let pty_info = sess.runtime_info();
+        if matches!(
+            pty_info.locality,
+            jterm_pty::PtySessionLocality::RemoteTransport { .. }
+        ) {
+            return None;
         }
-        s.current_cwd().map(ToOwned::to_owned)
+        let local_hostnames = get_local_hostnames(&self.local_hostname);
+        let osc_cwd = {
+            let s = sess.screen.lock();
+            if pty_info.locality != jterm_pty::PtySessionLocality::Local {
+                if let Some(rh) = s.current_host() {
+                    if !jterm_profile::is_local_hostname(rh, &local_hostnames) {
+                        return None;
+                    }
+                }
+            }
+            s.current_cwd().map(ToOwned::to_owned)
+        };
+        osc_cwd.or_else(|| {
+            pty_info
+                .foreground_cwd
+                .map(|p| p.to_string_lossy().into_owned())
+        })
     }
 
     fn spawn_new_session(&mut self, view_bounds_px: PaneRect) -> Option<SessionId> {

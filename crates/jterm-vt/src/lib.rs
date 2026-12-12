@@ -1,5 +1,6 @@
 pub mod bench;
 pub mod cell;
+pub mod clicked_line;
 pub mod grid;
 pub mod inline_image;
 pub mod parser;
@@ -8,6 +9,7 @@ pub mod scrollback;
 mod search;
 
 pub use cell::{Cell, CellExtra, CellFlags, PackedColor, Pen};
+pub use clicked_line::ClickedLineContext;
 pub use grid::{row_cells_to_string, ActiveGrid, PromptMark, RowMeta, StringPool};
 pub use inline_image::{
     compute_image_cell_size, decode_transfer, parse_remote_artifact, DecodedTransfer,
@@ -659,5 +661,109 @@ mod tests {
             assert!(s.cursor.row < s.rows());
             assert!(s.cursor.col < s.cols());
         }
+    }
+
+    #[test]
+    fn extract_clicked_line_handles_native_soft_wrap_scrollback_and_wide_chars() {
+        let mut s = TerminalScreen::new(40, 10, 100);
+        let long_path =
+            "/Users/moomou/dev/mono/petworld/evals/m31_cmd_pulse/case_c3a049bf_temporal.jpg";
+        s.feed(format!("see {long_path} ok\r\n").as_bytes());
+
+        // Click on row 0 (start), row 1 (middle), and row 2 col 1 ('g' of .jpg) — all reconstruct the full path.
+        let sel = jterm_profile::SmartSelector::new(
+            &jterm_profile::default_smart_selection_rules(),
+        );
+        for (row, col) in [(0, 10), (1, 15), (2, 1)] {
+            let ctx = s.extract_clicked_line(row, col).expect("clicked context");
+            assert_eq!(ctx.text, format!("see {long_path} ok"));
+            assert!(ctx.byte_offset < ctx.text.len());
+            let tok = jterm_profile::extract_clicked_token(&ctx.text, ctx.byte_offset, &sel, "/-+\\~_.");
+            assert_eq!(tok, long_path);
+        }
+        // Clicking the space right after `.jpg` (row 2 col 2) returns an empty token.
+        let space_ctx = s.extract_clicked_line(2, 2).expect("space context");
+        assert_eq!(
+            jterm_profile::extract_clicked_token(&space_ctx.text, space_ctx.byte_offset, &sel, "/-+\\~_."),
+            ""
+        );
+
+        // Trailing space at the exact wrap column must be preserved so adjacent words don't glue.
+        let mut s2 = TerminalScreen::new(10, 5, 50);
+        s2.feed(b"123456789 /tmp/a.png\r\n");
+        let ctx2 = s2.extract_clicked_line(1, 2).expect("wrapped after space");
+        assert_eq!(ctx2.text, "123456789 /tmp/a.png");
+
+        // Wide emoji before a path must map screen column to exact UTF-8 byte offset.
+        let mut s3 = TerminalScreen::new(40, 5, 50);
+        s3.feed("📄 /tmp/wide_test.png\r\n".as_bytes());
+        // Col 0..1 = 📄 (2 cols), col 2 = ' ', col 3 = '/'
+        let ctx3 = s3.extract_clicked_line(0, 5).expect("wide line");
+        assert_eq!(&ctx3.text[ctx3.byte_offset..ctx3.byte_offset + 1], "m");
+
+        // Wrapped line pushed into scrollback works with viewport_offset > 0.
+        for i in 0..12 {
+            s.feed(format!("pad line {i}\r\n").as_bytes());
+        }
+        s.viewport_offset = s.scrollback.len();
+        let sb_ctx = s.extract_clicked_line(1, 5).expect("scrollback wrapped line");
+        assert_eq!(sb_ctx.text, format!("see {long_path} ok"));
+    }
+
+    #[test]
+    fn extract_clicked_line_handles_amux_tmux_alt_screen_splits_status_bar_and_tui_indent() {
+        // 1. amux / tmux alt-screen with DECAWM off (`\x1b[?7l`) and explicit CUP positioning:
+        //    `RowMeta::wrapped()` is false on every row, yet wrapped paths stitch cleanly and
+        //    never bleed into the colored bottom status bar!
+        let mut s = TerminalScreen::new(40, 6, 50);
+        s.feed(b"\x1b[?1049h\x1b[?7l");
+        s.feed(b"\x1b[1;1H/home/moomou/dev/mono/very_long_dir_name");
+        s.feed(b"\x1b[2;1H/sub_folder/case_c3a049bf_temporal.jpg  ");
+        // Row 5 (screen row 4) touches col 39; row 6 (screen row 5) is a colored tmux/amux status bar.
+        s.feed(b"\x1b[5;1H/home/moomou/dev/exact_40_char_file_path");
+        s.feed(b"\x1b[6;1H\x1b[48;5;236m[0] 0:amux*                             \x1b[0m");
+
+        let c_top = s.extract_clicked_line(0, 10).expect("row 0");
+        let c_bot = s.extract_clicked_line(1, 10).expect("row 1");
+        assert_eq!(
+            c_top.text,
+            "/home/moomou/dev/mono/very_long_dir_name/sub_folder/case_c3a049bf_temporal.jpg"
+        );
+        assert_eq!(c_bot.text, c_top.text);
+
+        let c_above_status = s.extract_clicked_line(4, 10).expect("row above status");
+        assert_eq!(c_above_status.text, "/home/moomou/dev/exact_40_char_file_path");
+
+        // 2. Vertical split pane (`│` divider at col 20 in 61-col window):
+        //    wrapped path in right pane never merges left pane text!
+        let mut split = TerminalScreen::new(61, 6, 50);
+        split.feed(b"\x1b[?1049h\x1b[?7l");
+        split.feed("\x1b[1;1Hleft pane row one   │/home/moomou/dev/mono/petworld/evals/pkt".as_bytes());
+        split.feed("\x1b[2;1Hleft pane row two   │_mp4_m31_cmd_pulse/temporal.jpg          ".as_bytes());
+        let right_ctx = split.extract_clicked_line(1, 25).expect("right split pane");
+        assert_eq!(
+            right_ctx.text,
+            "/home/moomou/dev/mono/petworld/evals/pkt_mp4_m31_cmd_pulse/temporal.jpg"
+        );
+
+        // 3. TUI-indented wrapped path (Copilot CLI / Claude Code bullet + 2-col right margin)
+        //    vs. two separate root paths listed consecutively (must NOT merge!).
+        let mut tui = TerminalScreen::new(60, 8, 50);
+        tui.feed(b"\x1b[?1049h\x1b[?7l");
+        tui.feed(b"\x1b[1;1H  - /home/moomou/dev/mono/petworld/evals/m31_cmd_pulse/pkt  ");
+        tui.feed(b"\x1b[2;1H    _mp4_v2_jian_s7/case_c3a049bf_temporal.jpg              ");
+        tui.feed(b"\x1b[4;1H  /home/moomou/dev/mono/petworld/evals/m31_cmd_pulse/a.jpg  ");
+        tui.feed(b"\x1b[5;1H  /home/moomou/dev/mono/petworld/evals/m31_cmd_pulse/b.jpg  ");
+
+        let wrapped_tui = tui.extract_clicked_line(1, 8).expect("tui indented wrap");
+        assert_eq!(
+            wrapped_tui.text,
+            "  - /home/moomou/dev/mono/petworld/evals/m31_cmd_pulse/pkt_mp4_v2_jian_s7/case_c3a049bf_temporal.jpg"
+        );
+        let list_a = tui.extract_clicked_line(3, 10).expect("separate path a");
+        assert_eq!(
+            list_a.text,
+            "  /home/moomou/dev/mono/petworld/evals/m31_cmd_pulse/a.jpg"
+        );
     }
 }

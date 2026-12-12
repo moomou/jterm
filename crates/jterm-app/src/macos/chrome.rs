@@ -2,7 +2,7 @@
 //! - Compact 26 pt unified titlebar + tab strip (level with macOS traffic lights)
 //! - Inline Find bar, Toast notifications, visual bell, hotkey accent border
 //! - Inline `NSTextInputClient` IME preedit text + underline rendered at the active cursor
-//! - Pure text helpers (`get_local_hostname`, `word_bounds_at`, `extract_word_at`)
+//! - Pure text helpers (`get_local_hostname`, `get_local_hostnames`, `word_bounds_at`)
 
 use crate::macos::coretext_shaper::CoreTextShaper;
 use crate::macos::window::{
@@ -13,6 +13,7 @@ use jterm_pty::{format_bytes, PaneRect, SessionId, TransferDirection, TransferSt
 use jterm_render::{
     CachedShaper, FontStyle, GlyphAtlas, GlyphInstance, GlyphKey, QuadInstance, TextShaper,
 };
+use objc2_foundation::NSProcessInfo;
 use std::time::{Duration, Instant};
 
 /// Compact unified titlebar + tab bar height (tightly aligned with macOS traffic lights at y=8..20pt).
@@ -847,6 +848,23 @@ pub(crate) fn get_local_hostname() -> String {
     }
 }
 
+/// Gather live local hostnames (non-blocking: kernel `gethostname()`, `NSProcessInfo.hostName`,
+/// plus the startup hostname) so `.local` vs DHCP FQDN and Wi-Fi hostname drift stay local.
+pub(crate) fn get_local_hostnames(initial: &str) -> Vec<String> {
+    let mut out = Vec::with_capacity(3);
+    let mut push_unique = |name: String| {
+        let trimmed = name.trim();
+        if !trimmed.is_empty() && !out.iter().any(|h: &String| h.eq_ignore_ascii_case(trimmed)) {
+            out.push(trimmed.to_string());
+        }
+    };
+    push_unique(get_local_hostname());
+    let ns_host = NSProcessInfo::processInfo().hostName().to_string();
+    push_unique(ns_host);
+    push_unique(initial.to_string());
+    out
+}
+
 pub(crate) fn word_bounds_at(line: &str, col: usize, word_chars: &str) -> (usize, usize) {
     let chars: Vec<char> = line.chars().collect();
     if chars.is_empty() {
@@ -865,11 +883,6 @@ pub(crate) fn word_bounds_at(line: &str, col: usize, word_chars: &str) -> (usize
         end += 1;
     }
     (start, end)
-}
-
-pub(crate) fn extract_word_at(line: &str, col: usize, word_chars: &str) -> String {
-    let (s, e) = word_bounds_at(line, col, word_chars);
-    line.chars().skip(s).take(e.saturating_sub(s) + 1).collect()
 }
 
 pub(crate) fn make_ui_chrome_shaper(scale_factor: f32) -> CoreTextShaper {
