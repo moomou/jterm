@@ -6,7 +6,7 @@
 //! - `chrome.rs`: compact 26 pt unified titlebar/tab strip, Find bar, Toast, and inline IME preedit
 //! - `transfers.rs`: SSH SCP paste/drop upload & Semantic History Cmd+Click downloads
 
-use crate::input_logic::{sanitize_find_paste, UiCommand};
+use crate::input_logic::{sanitize_find_paste, ScrollAccumulator, UiCommand};
 use crate::macos::app::{schedule_main_wakeup, schedule_main_wakeup_after};
 use crate::macos::chrome::{
     get_local_hostname, get_local_hostnames, make_ui_chrome_shaper, DIVIDER_WIDTH_PT,
@@ -130,7 +130,7 @@ pub struct TerminalWindowState {
     pub(crate) selection_anchor: Option<(SelectionPoint, SelectionMode)>,
     pub(crate) selection_click_cell: Option<SelectionPoint>,
     start_time: Instant,
-    pub(crate) scroll_accum_y: f64,
+    pub(crate) scroll_accum: ScrollAccumulator,
     pub(crate) metal_layer: Retained<CAMetalLayer>,
     pub(crate) window_focused: bool,
     pub(crate) window_visible: bool,
@@ -246,7 +246,7 @@ impl TerminalWindowState {
             selection_anchor: None,
             selection_click_cell: None,
             start_time: Instant::now(),
-            scroll_accum_y: 0.0,
+            scroll_accum: ScrollAccumulator::default(),
             metal_layer,
             window_focused: true,
             window_visible: true,
@@ -378,6 +378,7 @@ impl TerminalWindowState {
             (self.profile.non_ascii_font.size + self.font_size_delta).clamp(8.0, 72.0);
         self.shaper = CachedShaper::new(CoreTextShaper::from_profile(&adj, self.scale_factor));
         self.ui_shaper = CachedShaper::new(make_ui_chrome_shaper(self.scale_factor));
+        self.scroll_accum.reset();
         self.atlas.clear();
         for rc in self.render_caches.values_mut() {
             rc.invalidate_all();

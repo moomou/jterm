@@ -553,3 +553,108 @@ pub fn encode_mouse_event(
     }
     None
 }
+
+/// Normalized macOS scroll-wheel / trackpad input event.
+#[derive(Debug, Clone, Copy)]
+pub struct ScrollEventInput {
+    pub scrolling_delta_x: f64,
+    pub scrolling_delta_y: f64,
+    pub has_precise_deltas: bool,
+    pub phase_began: bool,
+    pub phase_ended_or_cancelled: bool,
+    pub in_momentum: bool,
+    /// Terminal row height in AppKit points (`cell_height_px / scale_factor`).
+    pub line_height_pt: f64,
+}
+
+/// iTerm2-parity vertical scroll accumulator (`iTermScrollAccumulator` semantics):
+/// - Discrete mouse wheels (`!has_precise_deltas`): `scrollingDeltaY` is already in lines (1x, NOT 3x!),
+///   rounded half-away-from-zero with a minimum of ±1 line for small non-zero detents (e.g. macOS 0.1 click).
+/// - Precise devices (trackpad, Magic Mouse, smooth-scroll wheels): divides point deltas by actual
+///   row height in points, accumulates fractional lines cleanly, resets on gesture start, and clears
+///   opposite-sign residue immediately on direction reversal.
+/// - Horizontal-dominant gestures (`|dx| > |dy|`) are ignored for vertical scrolling.
+#[derive(Debug, Clone, Default)]
+pub struct ScrollAccumulator {
+    accum_lines: f64,
+    last_pane_id: Option<u64>,
+}
+
+impl ScrollAccumulator {
+    pub fn reset(&mut self) {
+        self.accum_lines = 0.0;
+    }
+
+    pub fn accumulate(&mut self, pane_id: u64, ev: ScrollEventInput) -> isize {
+        if self.last_pane_id != Some(pane_id) {
+            self.accum_lines = 0.0;
+            self.last_pane_id = Some(pane_id);
+        }
+
+        if ev.phase_began {
+            self.accum_lines = 0.0;
+        }
+
+        let dy = ev.scrolling_delta_y;
+        let dx = ev.scrolling_delta_x;
+        if !dy.is_finite() || !dx.is_finite() {
+            return 0;
+        }
+
+        if dy == 0.0 {
+            if ev.phase_ended_or_cancelled && !ev.in_momentum {
+                self.accum_lines = 0.0;
+            }
+            return 0;
+        }
+
+        // Ignore horizontal-dominant gestures (trackpad sideways swipe / mouse thumb wheel)
+        if dx.abs() > dy.abs() {
+            return 0;
+        }
+
+        if !ev.has_precise_deltas {
+            // Discrete line-unit mouse wheel: scrollingDeltaY is already in lines (with macOS HID speed/curve).
+            // Round half-away-from-zero and guarantee at least ±1 line for slow 0.1-line clicks (matching iTerm2).
+            self.accum_lines = 0.0;
+            let rounded = dy.round() as isize;
+            if rounded == 0 && dy.abs() >= 0.01 {
+                if dy > 0.0 { 1 } else { -1 }
+            } else {
+                rounded
+            }
+        } else {
+            // Continuous pixel/point deltas (trackpad, Magic Mouse, smooth-scroll mouse drivers).
+            let line_h = if ev.line_height_pt.is_finite() && ev.line_height_pt >= 4.0 {
+                ev.line_height_pt
+            } else {
+                16.0
+            };
+            let delta_lines = dy / line_h;
+
+            // Direction reversal: drop stale opposite-sign fractional residual immediately.
+            if self.accum_lines != 0.0 && delta_lines * self.accum_lines < 0.0 {
+                if delta_lines.abs() >= 1.0 {
+                    let lines = delta_lines.trunc() as isize;
+                    self.accum_lines = delta_lines - lines as f64;
+                    return lines;
+                }
+                if delta_lines.abs() >= 0.5 {
+                    self.accum_lines = 0.0;
+                    return delta_lines.round() as isize;
+                }
+                self.accum_lines = delta_lines;
+                return 0;
+            }
+
+            self.accum_lines += delta_lines;
+            if self.accum_lines.abs() >= 1.0 {
+                let lines = self.accum_lines.trunc() as isize;
+                self.accum_lines -= lines as f64;
+                lines
+            } else {
+                0
+            }
+        }
+    }
+}

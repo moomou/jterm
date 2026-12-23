@@ -179,6 +179,18 @@ impl Default for Profile {
     }
 }
 
+fn default_auto_check_updates() -> bool {
+    true
+}
+
+fn default_update_check_interval_hours() -> u64 {
+    24
+}
+
+fn default_update_repo() -> String {
+    "moomou/jterm".to_string()
+}
+
 /// Top-level application preferences imported from `com.googlecode.iterm2.plist`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
@@ -210,6 +222,14 @@ pub struct AppConfig {
     pub use_lion_style_fullscreen: bool,
     pub focus_follows_mouse: bool,
     pub download_dir: PathBuf,
+    #[serde(default = "default_auto_check_updates")]
+    pub auto_check_updates: bool,
+    #[serde(default = "default_update_check_interval_hours")]
+    pub update_check_interval_hours: u64,
+    #[serde(default)]
+    pub skipped_update_version: Option<String>,
+    #[serde(default = "default_update_repo")]
+    pub update_repo: String,
 }
 
 impl Default for AppConfig {
@@ -246,6 +266,10 @@ impl Default for AppConfig {
             use_lion_style_fullscreen: true,
             focus_follows_mouse: false,
             download_dir: PathBuf::from(home).join("Downloads"),
+            auto_check_updates: default_auto_check_updates(),
+            update_check_interval_hours: default_update_check_interval_hours(),
+            skipped_update_version: None,
+            update_repo: default_update_repo(),
         }
     }
 }
@@ -412,6 +436,7 @@ impl AppConfig {
             cfg.use_lion_style_fullscreen,
         );
         cfg.focus_follows_mouse = get_bool("FocusFollowsMouse", cfg.focus_follows_mouse);
+        cfg.auto_check_updates = get_bool("SUEnableAutomaticChecks", cfg.auto_check_updates);
 
         // Global hotkey
         cfg.hotkey = HotkeyConfig {

@@ -2,9 +2,12 @@ mod bench_runner;
 mod input_logic;
 #[cfg(target_os = "macos")]
 mod macos;
+mod updater;
 
 use jterm_profile::AppConfig;
 use std::path::PathBuf;
+use updater::install::{detect_current_install_target, download_and_install_update, InstallOutcome};
+use updater::{check_for_updates, format_release_notes_preview, UpdateCheckResult, UpdateConfig};
 
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
@@ -27,9 +30,12 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut plist_path: Option<PathBuf> = None;
     let mut import_plist: Option<PathBuf> = None;
+    let mut update_repo_override: Option<String> = None;
     let mut run_bench = false;
     let mut run_find_bench = false;
     let mut dump_profile = false;
+    let mut check_update = false;
+    let mut perform_update = false;
 
     let mut i = 0;
     while i < args.len() {
@@ -37,6 +43,14 @@ fn main() {
             "--benchmark" | "--bench" => run_bench = true,
             "--benchmark-find" | "--bench-find" => run_find_bench = true,
             "--dump-profile" => dump_profile = true,
+            "--check-update" | "--check-updates" => check_update = true,
+            "--update" | "--self-update" => perform_update = true,
+            "--update-repo" => {
+                if let Some(r) = args.get(i + 1) {
+                    update_repo_override = Some(r.clone());
+                    i += 1;
+                }
+            }
             "--plist" => {
                 if let Some(p) = args.get(i + 1) {
                     plist_path = Some(PathBuf::from(p));
@@ -58,13 +72,16 @@ fn main() {
                     "jterm — High-performance macOS terminal with iTerm2 profile parity\n\n\
                      USAGE:\n  jterm [OPTIONS]\n\n\
                      OPTIONS:\n  \
-                     --plist <PATH>         Launch directly using an iTerm2 com.googlecode.iterm2.plist\n  \
-                     --import-plist <PATH>  One-time import iTerm2 plist to ~/.config/jterm/config.json\n  \
-                     --dump-profile         Print resolved active profile & keymap summary\n  \
-                     --benchmark            Run VT, dirty-row frame prep, scrollback, PTY, and Find benchmarks\n  \
-                     --benchmark-find       Run Find (Cmd+F) 100k-line scrollback benchmarks only\n  \
-                     -V, --version          Print version\n  \
-                     -h, --help             Print help"
+                     --plist <PATH>          Launch directly using an iTerm2 com.googlecode.iterm2.plist\n  \
+                     --import-plist <PATH>   One-time import iTerm2 plist to ~/.config/jterm/config.json\n  \
+                     --dump-profile          Print resolved active profile & keymap summary\n  \
+                     --check-update          Check GitHub Releases for a newer version of jterm\n  \
+                     --update                Download, verify SHA-256, and install the latest GitHub release\n  \
+                     --update-repo <O/R>     Override remote GitHub repository (default: moomou/jterm)\n  \
+                     --benchmark             Run VT, dirty-row frame prep, scrollback, PTY, and Find benchmarks\n  \
+                     --benchmark-find        Run Find (Cmd+F) 100k-line scrollback benchmarks only\n  \
+                     -V, --version           Print version\n  \
+                     -h, --help              Print help"
                 );
                 return;
             }
@@ -119,6 +136,15 @@ fn main() {
         }
     };
 
+    if check_update || perform_update {
+        let mut ucfg = UpdateConfig::from_app_config(&cfg);
+        if let Some(repo) = update_repo_override {
+            ucfg.repo = repo;
+        }
+        run_cli_update(&ucfg, perform_update);
+        return;
+    }
+
     if dump_profile {
         let p = cfg.default_profile();
         println!("Active Profile: {} (GUID={})", p.name, p.guid);
@@ -131,6 +157,7 @@ fn main() {
         println!("  Smart Selection:  {} rules", p.smart_selection_rules.len());
         println!("  Global Hotkey:    enabled={} keycode={} mods=0x{:x}", cfg.hotkey.enabled, cfg.hotkey.key_code, cfg.hotkey.modifiers);
         println!("  CopySelection:    {} | AllowClipboard(OSC52): {}", cfg.copy_selection, cfg.allow_clipboard_access);
+        println!("  Auto-Update:      enabled={} interval={}h repo={}", cfg.auto_check_updates, cfg.update_check_interval_hours, cfg.update_repo);
         println!("  Color Presets:    {:?}", cfg.color_presets.keys().collect::<Vec<_>>());
         return;
     }
@@ -144,8 +171,88 @@ fn main() {
     {
         println!(
             "jterm GUI targets macOS (AppKit + Metal + CoreText).\n\
-             On Linux, use --benchmark, --dump-profile, --plist <path>, or scripts/build-macos.sh."
+             On Linux, use --check-update, --update, --benchmark, --dump-profile, --plist <path>, or scripts/build-macos.sh."
         );
+    }
+}
+
+fn run_cli_update(ucfg: &UpdateConfig, install: bool) {
+    println!(
+        "Checking GitHub Releases ({}) for updates (current: v{})...",
+        ucfg.repo, ucfg.current_version
+    );
+    match check_for_updates(ucfg, false) {
+        Ok(UpdateCheckResult::UpToDate {
+            current_version,
+            latest,
+        }) => {
+            println!(
+                "jterm v{current_version} is up to date (latest release: {}).",
+                latest.tag_name
+            );
+        }
+        Ok(UpdateCheckResult::UpdateAvailable {
+            current_version,
+            release,
+        }) => {
+            println!(
+                "Update available: v{current_version} -> v{} ({})",
+                release.version, release.html_url
+            );
+            let notes = format_release_notes_preview(&release.body, 500);
+            if !notes.is_empty() {
+                println!("\n{notes}\n");
+            }
+            if !install {
+                println!("Run `jterm --update` to download, verify SHA-256, and install.");
+                return;
+            }
+            let target = match detect_current_install_target() {
+                Ok(t) => t,
+                Err(e) => {
+                    eprintln!("Update failed: {e}");
+                    std::process::exit(1);
+                }
+            };
+            match download_and_install_update(ucfg, &release, &target, |stage| {
+                println!("  {stage}");
+            }) {
+                Ok(InstallOutcome::InstalledAppBundle {
+                    app_path,
+                    version,
+                    verified_sha256,
+                    preserved_signing_identity,
+                }) => {
+                    println!(
+                        "Updated JTerm.app to v{version} at {} (sha256_verified={verified_sha256}).",
+                        app_path.display()
+                    );
+                    if let Some(id) = preserved_signing_identity {
+                        println!("Preserved local signing identity: {id}");
+                    }
+                }
+                Ok(InstallOutcome::InstalledBinary {
+                    binary_path,
+                    version,
+                    verified_sha256,
+                }) => {
+                    println!(
+                        "Updated jterm binary to v{version} at {} (sha256_verified={verified_sha256}).",
+                        binary_path.display()
+                    );
+                }
+                Err(e) => {
+                    eprintln!("Update installation failed: {e}");
+                    eprintln!("Manual download: {}", release.html_url);
+                    std::process::exit(1);
+                }
+            }
+        }
+        Err(e) => {
+            eprintln!("Update check failed: {e}");
+            eprintln!("Releases page: {}", ucfg.releases_page_url());
+            std::process::exit(1);
+        }
     }
 }
 
@@ -377,5 +484,53 @@ mod tests {
         assert_eq!(q, "fatal_timeout ");
         pop_find_word(&mut q);
         assert_eq!(q, "");
+    }
+
+    #[test]
+    fn scroll_accumulator_matches_iterm2_mouse_wheel_and_precise_behavior() {
+        use crate::input_logic::{ScrollAccumulator, ScrollEventInput};
+
+        let mut acc = ScrollAccumulator::default();
+        let wheel = |dy: f64| ScrollEventInput {
+            scrolling_delta_x: 0.0,
+            scrolling_delta_y: dy,
+            has_precise_deltas: false,
+            phase_began: false,
+            phase_ended_or_cancelled: false,
+            in_momentum: false,
+            line_height_pt: 24.0,
+        };
+        let precise = |dx: f64, dy: f64, began: bool| ScrollEventInput {
+            scrolling_delta_x: dx,
+            scrolling_delta_y: dy,
+            has_precise_deltas: true,
+            phase_began: began,
+            phase_ended_or_cancelled: false,
+            in_momentum: false,
+            line_height_pt: 24.0,
+        };
+
+        // Discrete mouse wheel: 1x lines (no 3x jump!), slow 0.1 click moves 1 line instead of dropping
+        assert_eq!(acc.accumulate(1, wheel(0.1)), 1);
+        assert_eq!(acc.accumulate(1, wheel(-0.1)), -1);
+        assert_eq!(acc.accumulate(1, wheel(1.0)), 1);
+        assert_eq!(acc.accumulate(1, wheel(-2.0)), -2);
+        assert_eq!(acc.accumulate(1, wheel(0.0)), 0);
+
+        // Precise wheel/trackpad scales by actual row height (24pt), not hardcoded 14pt
+        assert_eq!(acc.accumulate(1, precise(0.0, 12.0, true)), 0);
+        assert_eq!(acc.accumulate(1, precise(0.0, 12.0, false)), 1);
+        assert_eq!(acc.accumulate(1, precise(0.0, 18.0, false)), 0);
+
+        // Direction turnaround clears opposite-sign residue immediately
+        assert_eq!(acc.accumulate(1, precise(0.0, -14.0, false)), -1);
+        assert_eq!(acc.accumulate(1, precise(0.0, -12.0, false)), 0);
+
+        // Horizontal-dominant scroll is ignored vertically and preserves vertical state
+        assert_eq!(acc.accumulate(1, precise(20.0, -6.0, false)), 0);
+
+        // Switching panes resets stale fractional residue
+        assert_eq!(acc.accumulate(2, precise(0.0, -12.0, false)), 0);
+        assert_eq!(acc.accumulate(2, precise(0.0, -12.0, false)), -1);
     }
 }

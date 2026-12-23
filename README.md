@@ -61,16 +61,27 @@ A native, minimal, ultra-fast macOS terminal emulator written in Rust with drop-
 
 Download from GitHub Releases (`https://github.com/moomou/jterm/releases`):
 
-- **macOS Universal (`arm64` Apple Silicon + `x86_64` Intel)**: `JTerm-v0.1.30-macos-universal.zip` (or `.tar.gz`)
+- **macOS Universal (`arm64` Apple Silicon + `x86_64` Intel)**: `JTerm-v0.1.31-macos-universal.zip` (or `.tar.gz`)
   ```bash
-  unzip JTerm-v0.1.30-macos-universal.zip -d /Applications/
+  unzip JTerm-v0.1.31-macos-universal.zip -d /Applications/
   xattr -dr com.apple.quarantine /Applications/JTerm.app
   open /Applications/JTerm.app
   ```
-- **Linux x86_64** (CLI profile inspector, benchmark suite, and bundled shell integration): `jterm-v0.1.30-linux-x86_64.tar.gz`
+- **Linux x86_64** (CLI profile inspector, benchmark suite, and bundled shell integration): `jterm-v0.1.31-linux-x86_64.tar.gz`
   ```bash
-  tar -xzf jterm-v0.1.30-linux-x86_64.tar.gz
-  ./jterm-v0.1.30-linux-x86_64/jterm --benchmark
+  tar -xzf jterm-v0.1.31-linux-x86_64.tar.gz
+  ./jterm-v0.1.31-linux-x86_64/jterm --benchmark
+  ```
+
+### Auto-Update (GitHub Releases)
+
+`jterm` checks GitHub Releases (`moomou/jterm` by default) automatically on launch (throttled every 24h with ETag caching and zero idle timers) and supports manual checks and one-click upgrades:
+
+- **macOS GUI**: **JTerm -> Check for Updates…** or **Settings (`Cmd+,`) -> Automatically check for updates / Check for Updates…**. Downloads the Universal `.app` archive over HTTPS, verifies `SHA256SUMS.txt`, preserves any persistent local Keychain signing identity (e.g. `JTerm Local Signing`), atomically swaps `JTerm.app` with rollback on failure, and relaunches.
+- **CLI (macOS & Linux)**:
+  ```bash
+  jterm --check-update
+  jterm --update
   ```
 
 ### macOS Privacy & TCC Permissions (Screen Recording, Accessibility, etc.)

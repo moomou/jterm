@@ -356,7 +356,7 @@ dependencies = [
 
 [[package]]
 name = "jterm-app"
-version = "0.1.30"
+version = "0.1.31"
 dependencies = [
  "base64",
  "block2",
@@ -381,12 +381,14 @@ dependencies = [
  "objc2-quartz-core",
  "parking_lot",
  "rustc-hash",
+ "serde",
+ "serde_json",
  "unicode-width",
 ]
 
 [[package]]
 name = "jterm-profile"
-version = "0.1.30"
+version = "0.1.31"
 dependencies = [
  "plist",
  "regex-lite",
@@ -397,7 +399,7 @@ dependencies = [
 
 [[package]]
 name = "jterm-pty"
-version = "0.1.30"
+version = "0.1.31"
 dependencies = [
  "crossbeam-channel",
  "jterm-profile",
@@ -410,7 +412,7 @@ dependencies = [
 
 [[package]]
 name = "jterm-render"
-version = "0.1.30"
+version = "0.1.31"
 dependencies = [
  "jterm-profile",
  "jterm-vt",
@@ -420,7 +422,7 @@ dependencies = [
 
 [[package]]
 name = "jterm-vt"
-version = "0.1.30"
+version = "0.1.31"
 dependencies = [
  "base64",
  "bitflags",

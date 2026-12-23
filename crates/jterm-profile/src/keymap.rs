@@ -255,9 +255,108 @@ fn expand_send_text(text: &str, escaping: i32) -> String {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct KeyMap {
     /// Exact `(key_code, modifiers, virtual_key)` bindings.
+    #[serde(with = "exact_keymap_serde")]
     exact: HashMap<KeyCombo, KeyAction>,
     /// Fallback `(key_code, modifiers)` bindings (without virtual key specificity).
+    #[serde(with = "generic_keymap_serde")]
     generic: HashMap<(u32, u32), KeyAction>,
+}
+
+mod exact_keymap_serde {
+    use super::{KeyAction, KeyCombo};
+    use serde::de::{MapAccess, Visitor};
+    use serde::ser::SerializeMap;
+    use serde::{Deserializer, Serializer};
+    use std::collections::HashMap;
+    use std::fmt;
+
+    pub fn serialize<S>(map: &HashMap<KeyCombo, KeyAction>, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        let mut s = serializer.serialize_map(Some(map.len()))?;
+        for (combo, action) in map {
+            let key = match combo.virtual_key {
+                Some(vk) => format!("0x{:x}-0x{:x}-0x{:x}", combo.key_code, combo.modifiers, vk),
+                None => format!("0x{:x}-0x{:x}", combo.key_code, combo.modifiers),
+            };
+            s.serialize_entry(&key, action)?;
+        }
+        s.end()
+    }
+
+    pub fn deserialize<'de, D>(deserializer: D) -> Result<HashMap<KeyCombo, KeyAction>, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = HashMap<KeyCombo, KeyAction>;
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("a map of iTerm2 key combo strings to KeyAction")
+            }
+            fn visit_map<M>(self, mut access: M) -> Result<Self::Value, M::Error>
+            where
+                M: MapAccess<'de>,
+            {
+                let mut out = HashMap::with_capacity(access.size_hint().unwrap_or(0));
+                while let Some((k, v)) = access.next_entry::<String, KeyAction>()? {
+                    if let Some(combo) = KeyCombo::parse_iterm_key(&k) {
+                        out.insert(combo, v);
+                    }
+                }
+                Ok(out)
+            }
+        }
+        deserializer.deserialize_map(V)
+    }
+}
+
+mod generic_keymap_serde {
+    use super::{KeyAction, KeyCombo};
+    use serde::de::{MapAccess, Visitor};
+    use serde::ser::SerializeMap;
+    use serde::{Deserializer, Serializer};
+    use std::collections::HashMap;
+    use std::fmt;
+
+    pub fn serialize<S>(map: &HashMap<(u32, u32), KeyAction>, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        let mut s = serializer.serialize_map(Some(map.len()))?;
+        for (&(key_code, mods), action) in map {
+            let key = format!("0x{:x}-0x{:x}", key_code, mods);
+            s.serialize_entry(&key, action)?;
+        }
+        s.end()
+    }
+
+    pub fn deserialize<'de, D>(deserializer: D) -> Result<HashMap<(u32, u32), KeyAction>, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = HashMap<(u32, u32), KeyAction>;
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("a map of key_code-modifiers hex strings to KeyAction")
+            }
+            fn visit_map<M>(self, mut access: M) -> Result<Self::Value, M::Error>
+            where
+                M: MapAccess<'de>,
+            {
+                let mut out = HashMap::with_capacity(access.size_hint().unwrap_or(0));
+                while let Some((k, v)) = access.next_entry::<String, KeyAction>()? {
+                    if let Some(combo) = KeyCombo::parse_iterm_key(&k) {
+                        out.insert((combo.key_code, combo.modifiers), v);
+                    }
+                }
+                Ok(out)
+            }
+        }
+        deserializer.deserialize_map(V)
+    }
 }
 
 impl KeyMap {

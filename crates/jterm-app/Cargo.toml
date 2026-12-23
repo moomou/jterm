@@ -20,6 +20,8 @@ libc.workspace = true
 log.workspace = true
 parking_lot.workspace = true
 rustc-hash.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 unicode-width.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]

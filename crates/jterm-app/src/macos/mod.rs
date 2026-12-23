@@ -6,5 +6,6 @@ pub mod hotkey;
 pub mod metal_renderer;
 pub mod prefs;
 pub mod transfers;
+pub mod update_ui;
 pub mod view;
 pub mod window;

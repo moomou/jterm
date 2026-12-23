@@ -11,13 +11,14 @@ use objc2_app_kit::{
     NSWindowStyleMask,
 };
 use objc2_foundation::{NSObject, NSPoint, NSRect, NSSize, NSString};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 
 pub struct PrefsIvars {
     window: RefCell<Option<Retained<NSWindow>>>,
     pending_config: RefCell<Option<AppConfig>>,
     working_config: RefCell<AppConfig>,
+    check_updates_requested: Cell<bool>,
 
     font_name_field: RefCell<Option<Retained<NSTextField>>>,
     font_size_field: RefCell<Option<Retained<NSTextField>>>,
@@ -37,6 +38,7 @@ pub struct PrefsIvars {
     hide_single_tab_check: RefCell<Option<Retained<NSButton>>>,
     unlimited_sb_check: RefCell<Option<Retained<NSButton>>>,
     mouse_reporting_check: RefCell<Option<Retained<NSButton>>>,
+    auto_updates_check: RefCell<Option<Retained<NSButton>>>,
     status_label: RefCell<Option<Retained<NSTextField>>>,
 }
 
@@ -116,6 +118,13 @@ define_class!(
             }
         }
 
+        #[unsafe(method(onCheckUpdates:))]
+        fn on_check_updates(&self, _sender: Option<&AnyObject>) {
+            self.ivars().check_updates_requested.set(true);
+            self.set_status("Checking GitHub Releases for updates…");
+            crate::macos::app::schedule_main_wakeup();
+        }
+
         #[unsafe(method(onImportColors:))]
         fn on_import_colors(&self, _sender: Option<&AnyObject>) {
             let mtm = MainThreadMarker::from(self);
@@ -157,6 +166,7 @@ impl PreferencesController {
             window: RefCell::new(None),
             pending_config: RefCell::new(None),
             working_config: RefCell::new(cfg),
+            check_updates_requested: Cell::new(false),
             font_name_field: RefCell::new(None),
             font_size_field: RefCell::new(None),
             non_ascii_font_field: RefCell::new(None),
@@ -175,6 +185,7 @@ impl PreferencesController {
             hide_single_tab_check: RefCell::new(None),
             unlimited_sb_check: RefCell::new(None),
             mouse_reporting_check: RefCell::new(None),
+            auto_updates_check: RefCell::new(None),
             status_label: RefCell::new(None),
         });
         unsafe { msg_send![super(this), init] }
@@ -182,6 +193,10 @@ impl PreferencesController {
 
     pub fn take_pending_config(&self) -> Option<AppConfig> {
         self.ivars().pending_config.borrow_mut().take()
+    }
+
+    pub fn take_check_updates_requested(&self) -> bool {
+        self.ivars().check_updates_requested.replace(false)
     }
 
     pub fn show(&self, mtm: MainThreadMarker, current_cfg: &AppConfig) {
@@ -203,7 +218,7 @@ impl PreferencesController {
 
     fn build_window(&self, mtm: MainThreadMarker) {
         let width = 520.0;
-        let height = 500.0;
+        let height = 540.0;
         let frame = NSRect::new(NSPoint::new(200.0, 200.0), NSSize::new(width, height));
         let style = NSWindowStyleMask::Titled | NSWindowStyleMask::Closable;
 
@@ -338,6 +353,22 @@ impl PreferencesController {
 
         let unlimited_sb = add_check("Unlimited scrollback (1M cap)", 20.0, y, 235.0);
         let mouse_rep = add_check("Enable mouse reporting (tmux)", 265.0, y, 235.0);
+        y -= 32.0;
+
+        let auto_updates = add_check("Automatically check for updates", 20.0, y, 240.0);
+        let check_updates_btn = unsafe {
+            NSButton::buttonWithTitle_target_action(
+                &NSString::from_str("Check for Updates…"),
+                Some(self),
+                Some(sel!(onCheckUpdates:)),
+                mtm,
+            )
+        };
+        check_updates_btn.setFrame(NSRect::new(
+            NSPoint::new(265.0, y - 4.0),
+            NSSize::new(165.0, 28.0),
+        ));
+        content.addSubview(&check_updates_btn);
 
         // ---- Bottom action bar ----
         let status = add_label("Changes apply immediately to all open windows.", 20.0, 56.0, 480.0, false);
@@ -396,6 +427,7 @@ impl PreferencesController {
         *self.ivars().hide_single_tab_check.borrow_mut() = Some(hide_single_tab);
         *self.ivars().unlimited_sb_check.borrow_mut() = Some(unlimited_sb);
         *self.ivars().mouse_reporting_check.borrow_mut() = Some(mouse_rep);
+        *self.ivars().auto_updates_check.borrow_mut() = Some(auto_updates);
         *self.ivars().status_label.borrow_mut() = Some(status);
         *self.ivars().window.borrow_mut() = Some(win);
     }
@@ -453,6 +485,7 @@ impl PreferencesController {
         set_check(&self.ivars().hide_single_tab_check, cfg.hide_tab_bar_when_single);
         set_check(&self.ivars().unlimited_sb_check, p.unlimited_scrollback);
         set_check(&self.ivars().mouse_reporting_check, p.mouse_reporting);
+        set_check(&self.ivars().auto_updates_check, cfg.auto_check_updates);
     }
 
     fn read_controls_into_config(&self) -> AppConfig {
@@ -469,6 +502,8 @@ impl PreferencesController {
         cfg.dim_inactive_split_panes = get_check(&self.ivars().dim_inactive_check, cfg.dim_inactive_split_panes);
         cfg.hide_tab_bar_when_single =
             get_check(&self.ivars().hide_single_tab_check, cfg.hide_tab_bar_when_single);
+        cfg.auto_check_updates =
+            get_check(&self.ivars().auto_updates_check, cfg.auto_check_updates);
 
         let default_guid = cfg.default_profile_guid.clone();
         let target_idx = default_guid

@@ -262,4 +262,26 @@ mod tests {
         let adj = fg.enforce_min_contrast(bg, 0.5);
         assert!(adj.luma() - bg.luma() >= 0.49);
     }
+
+    #[test]
+    fn app_config_json_deserializes_legacy_files_without_update_fields() {
+        let orig = AppConfig::default();
+        let orig_keymap_len = orig.default_profile().keymap.len();
+        assert!(orig_keymap_len > 0);
+
+        let mut val = serde_json::to_value(&orig).expect("serialize default config");
+        let obj = val.as_object_mut().expect("config JSON must be object");
+        obj.remove("auto_check_updates");
+        obj.remove("update_check_interval_hours");
+        obj.remove("skipped_update_version");
+        obj.remove("update_repo");
+
+        let restored: AppConfig =
+            serde_json::from_value(val).expect("legacy config without update fields must parse");
+        assert!(restored.auto_check_updates);
+        assert_eq!(restored.update_check_interval_hours, 24);
+        assert_eq!(restored.skipped_update_version, None);
+        assert_eq!(restored.update_repo, "moomou/jterm");
+        assert_eq!(restored.default_profile().keymap.len(), orig_keymap_len);
+    }
 }

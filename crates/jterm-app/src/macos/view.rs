@@ -2,7 +2,8 @@
 //! `NSDraggingDestination`, and full `NSTextInputClient` IME support) plus `create_terminal_window`.
 
 use crate::input_logic::{
-    encode_mouse_event, pop_find_word, resolve_key_event_with_kitty, KeyEventInput, UiCommand,
+    encode_mouse_event, pop_find_word, resolve_key_event_with_kitty, KeyEventInput,
+    ScrollEventInput, UiCommand,
 };
 use crate::macos::chrome::{word_bounds_at, DIVIDER_WIDTH_PT};
 use crate::macos::clipboard::{read_pasteboard_files, write_clipboard};
@@ -17,9 +18,10 @@ use objc2::runtime::{AnyObject, ProtocolObject, Sel};
 use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
     NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
-    NSBackingStoreType, NSColor, NSDragOperation, NSDraggingInfo, NSEvent, NSMenu, NSMenuItem,
-    NSPasteboardTypeFileURL, NSTextInputClient, NSView, NSViewLayerContentsRedrawPolicy, NSWindow,
-    NSWindowCollectionBehavior, NSWindowStyleMask, NSWindowTitleVisibility, NSWorkspace,
+    NSBackingStoreType, NSColor, NSDragOperation, NSDraggingInfo, NSEvent, NSEventPhase, NSMenu,
+    NSMenuItem, NSPasteboardTypeFileURL, NSTextInputClient, NSView,
+    NSViewLayerContentsRedrawPolicy, NSWindow, NSWindowCollectionBehavior, NSWindowStyleMask,
+    NSWindowTitleVisibility, NSWorkspace,
 };
 use objc2_core_graphics::CGColor;
 use objc2_foundation::{
@@ -664,7 +666,11 @@ define_class!(
             let (px, py) = self.event_px(event);
             let (vp_w, vp_h) = self.viewport_px();
             let mods = (event.modifierFlags().bits() as u32) & modifiers::RELEVANT_MASK;
+            let dx = event.scrollingDeltaX();
             let dy = event.scrollingDeltaY();
+            let has_precise = event.hasPreciseScrollingDeltas();
+            let phase = event.phase();
+            let momentum = event.momentumPhase();
 
             let mut guard = self.ivars().state.borrow_mut();
             let Some(ref mut st) = *guard else {
@@ -674,33 +680,42 @@ define_class!(
                 return;
             }
 
-            let step = if event.hasPreciseScrollingDeltas() {
-                st.scroll_accum_y += dy;
-                let lines = (st.scroll_accum_y / 14.0).trunc() as isize;
-                st.scroll_accum_y -= lines as f64 * 14.0;
-                lines
-            } else {
-                (dy * 3.0).round() as isize
-            };
-            if step == 0 {
-                return;
-            }
-
             let bounds = st.pane_area_rect(vp_w, vp_h);
+            let div_px = (DIVIDER_WIDTH_PT * st.scale_factor).max(1.0);
             let target_sid = st
                 .tabs
                 .active_tab()
                 .panes
-                .pane_at(px, py, bounds, 1.0)
+                .pane_at(px, py, bounds, div_px)
                 .unwrap_or_else(|| st.tabs.active_session());
 
-            let (panes, _) = st.tabs.active_tab().panes.layout(bounds, 1.0);
+            let m = st.shaper.metrics();
+            let line_height_pt = (m.cell_height as f64 / st.scale_factor.max(1.0) as f64).max(8.0);
+            let step = st.scroll_accum.accumulate(
+                target_sid.0,
+                ScrollEventInput {
+                    scrolling_delta_x: dx,
+                    scrolling_delta_y: dy,
+                    has_precise_deltas: has_precise,
+                    phase_began: phase == NSEventPhase::Began,
+                    phase_ended_or_cancelled: phase == NSEventPhase::Ended
+                        || phase == NSEventPhase::Cancelled,
+                    in_momentum: momentum != NSEventPhase::empty()
+                        && momentum != NSEventPhase::Ended
+                        && momentum != NSEventPhase::Cancelled,
+                    line_height_pt,
+                },
+            );
+            if step == 0 {
+                return;
+            }
+
+            let (panes, _) = st.tabs.active_tab().panes.layout(bounds, div_px);
             let rect = panes
                 .into_iter()
                 .find(|(id, _)| *id == target_sid)
                 .map(|(_, r)| r)
                 .unwrap_or(bounds);
-            let m = st.shaper.metrics();
             let col = (((px - rect.x) / m.cell_width).floor() as isize).max(0) as usize;
             let row = (((py - rect.y) / m.cell_height).floor() as isize).max(0) as usize;
 
@@ -709,6 +724,7 @@ define_class!(
                 let btn = if step > 0 { 64u8 } else { 65u8 };
                 let count = step.unsigned_abs().min(10);
                 if st.profile.mouse_reporting
+                    && (mods & modifiers::OPTION) == 0
                     && modes.intersects(
                         TermModes::MOUSE_VT200 | TermModes::MOUSE_BUTTON | TermModes::MOUSE_ANY,
                     )
@@ -721,7 +737,10 @@ define_class!(
                     }
                     return;
                 }
-                if modes.contains(TermModes::ALT_SCREEN) && modes.contains(TermModes::ALT_SCROLL) {
+                if modes.contains(TermModes::ALT_SCREEN)
+                    && modes.contains(TermModes::ALT_SCROLL)
+                    && (mods & modifiers::OPTION) == 0
+                {
                     let seq = if step > 0 { b"\x1b[A" } else { b"\x1b[B" };
                     for _ in 0..count {
                         let _ = sess.write_input(seq);

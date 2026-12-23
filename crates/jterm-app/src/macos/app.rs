@@ -3,7 +3,19 @@
 use crate::input_logic::UiCommand;
 use crate::macos::hotkey::{GlobalHotkey, HOTKEY_TRIGGERED};
 use crate::macos::prefs::PreferencesController;
+use crate::macos::update_ui::{
+    open_url_in_browser, show_binary_updated_alert, show_up_to_date_alert,
+    show_update_available_alert, show_update_error_alert, UpdatePromptChoice, UpdateUiMessage,
+};
 use crate::macos::view::{create_terminal_window, TerminalMetalView};
+use crate::updater::install::{
+    detect_current_install_target, download_and_install_update, spawn_macos_relaunch,
+    InstallOutcome,
+};
+use crate::updater::{
+    check_for_updates, should_auto_check, ReleaseInfo, UpdateCheckResult, UpdateConfig,
+};
+use crossbeam_channel::{unbounded, Receiver, Sender};
 use dispatch2::{DispatchQueue, DispatchTime};
 use jterm_profile::AppConfig;
 use objc2::rc::{autoreleasepool, Retained};
@@ -18,7 +30,7 @@ use objc2_app_kit::{
 use objc2_foundation::{NSNotification, NSObject, NSObjectProtocol, NSProcessInfo, NSString};
 use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 #[link(name = "CoreGraphics", kind = "framework")]
@@ -127,6 +139,11 @@ pub struct AppControllerIvars {
     windows: RefCell<Vec<ManagedWindow>>,
     prefs: Retained<PreferencesController>,
     _hotkey: RefCell<Option<GlobalHotkey>>,
+    update_tx: Sender<UpdateUiMessage>,
+    update_rx: Receiver<UpdateUiMessage>,
+    update_check_in_flight: Arc<AtomicBool>,
+    update_install_in_flight: Arc<AtomicBool>,
+    update_dialog_open: Cell<bool>,
 }
 
 define_class!(
@@ -141,6 +158,11 @@ define_class!(
             let mtm = MainThreadMarker::from(self);
             let cfg = self.ivars().app_cfg.borrow().clone();
             self.ivars().prefs.show(mtm, &cfg);
+        }
+
+        #[unsafe(method(menuCheckForUpdates:))]
+        fn menu_check_for_updates(&self, _sender: Option<&AnyObject>) {
+            self.start_update_check(true);
         }
 
         #[unsafe(method(menuRequestScreenRecording:))]
@@ -374,13 +396,269 @@ impl AppController {
     fn new(mtm: MainThreadMarker, cfg: AppConfig) -> Retained<Self> {
         let hotkey = GlobalHotkey::register(&cfg.hotkey);
         let prefs = PreferencesController::new(mtm, cfg.clone());
+        let (update_tx, update_rx) = unbounded();
         let this = mtm.alloc::<Self>().set_ivars(AppControllerIvars {
             app_cfg: RefCell::new(cfg),
             windows: RefCell::new(Vec::new()),
             prefs,
             _hotkey: RefCell::new(hotkey),
+            update_tx,
+            update_rx,
+            update_check_in_flight: Arc::new(AtomicBool::new(false)),
+            update_install_in_flight: Arc::new(AtomicBool::new(false)),
+            update_dialog_open: Cell::new(false),
         });
         unsafe { msg_send![super(this), init] }
+    }
+
+    fn show_toast_on_active_window(&self, msg: String) {
+        let view = {
+            let wins = self.ivars().windows.borrow();
+            wins.iter()
+                .find(|w| w.window.isKeyWindow())
+                .or_else(|| wins.first())
+                .map(|mw| mw.view.clone())
+        };
+        if let Some(v) = view {
+            v.show_toast(msg);
+        }
+    }
+
+    /// Run one background update check after launch if automatic checks are enabled and due.
+    /// Exits immediately upon completion -> preserves 0.00 idle wakeups/sec!
+    fn maybe_start_auto_update_check(&self) {
+        let cfg = self.ivars().app_cfg.borrow().clone();
+        if !cfg.auto_check_updates {
+            return;
+        }
+        let ucfg = UpdateConfig::from_app_config(&cfg);
+        if !should_auto_check(&ucfg) {
+            return;
+        }
+        self.spawn_update_check_thread(ucfg, false, Duration::from_secs(3));
+    }
+
+    fn start_update_check(&self, manual: bool) {
+        if self.ivars().update_install_in_flight.load(Ordering::Acquire) {
+            if manual {
+                self.show_toast_on_active_window("An update installation is already in progress…".to_string());
+            }
+            return;
+        }
+        let cfg = self.ivars().app_cfg.borrow().clone();
+        let ucfg = UpdateConfig::from_app_config(&cfg);
+        if manual {
+            self.show_toast_on_active_window("Checking GitHub Releases for updates…".to_string());
+        }
+        self.spawn_update_check_thread(ucfg, manual, Duration::ZERO);
+    }
+
+    fn spawn_update_check_thread(&self, ucfg: UpdateConfig, manual: bool, startup_delay: Duration) {
+        let in_flight = Arc::clone(&self.ivars().update_check_in_flight);
+        if in_flight
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return;
+        }
+        let tx = self.ivars().update_tx.clone();
+        let _ = std::thread::Builder::new()
+            .name("jterm-update-check".into())
+            .spawn(move || {
+                if !startup_delay.is_zero() {
+                    std::thread::sleep(startup_delay);
+                }
+                let result = check_for_updates(&ucfg, !manual);
+                in_flight.store(false, Ordering::Release);
+                let _ = tx.send(UpdateUiMessage::CheckFinished { manual, result });
+                schedule_main_wakeup();
+            });
+    }
+
+    fn start_update_install(&self, release: ReleaseInfo) {
+        let in_flight = Arc::clone(&self.ivars().update_install_in_flight);
+        if in_flight
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            self.show_toast_on_active_window("Update installation already in progress…".to_string());
+            return;
+        }
+        let cfg = self.ivars().app_cfg.borrow().clone();
+        let ucfg = UpdateConfig::from_app_config(&cfg);
+        let tx = self.ivars().update_tx.clone();
+        let version = release.version.clone();
+        self.show_toast_on_active_window(format!("Preparing JTerm v{version} update…"));
+        let _ = std::thread::Builder::new()
+            .name("jterm-update-install".into())
+            .spawn(move || {
+                let result = detect_current_install_target().and_then(|target| {
+                    download_and_install_update(&ucfg, &release, &target, |stage| {
+                        let _ = tx.send(UpdateUiMessage::InstallStage(stage.to_string()));
+                        schedule_main_wakeup();
+                    })
+                });
+                in_flight.store(false, Ordering::Release);
+                let _ = tx.send(UpdateUiMessage::InstallFinished { version, result });
+                schedule_main_wakeup();
+            });
+    }
+
+    fn process_update_messages(&self, mtm: MainThreadMarker, app: &NSApplication) {
+        if self.ivars().update_dialog_open.get() {
+            return;
+        }
+        while let Ok(msg) = self.ivars().update_rx.try_recv() {
+            match msg {
+                UpdateUiMessage::InstallStage(stage) => {
+                    self.show_toast_on_active_window(stage);
+                }
+                UpdateUiMessage::CheckFinished { manual, result } => {
+                    self.handle_update_check_finished(mtm, manual, result);
+                    // Stop after handling a modal event so nested ticks drain cleanly on next wake.
+                    if !self.ivars().update_rx.is_empty() {
+                        schedule_main_wakeup();
+                    }
+                    break;
+                }
+                UpdateUiMessage::InstallFinished { version, result } => {
+                    self.handle_update_install_finished(mtm, app, &version, result);
+                    if !self.ivars().update_rx.is_empty() {
+                        schedule_main_wakeup();
+                    }
+                    break;
+                }
+            }
+        }
+    }
+
+    fn handle_update_check_finished(
+        &self,
+        mtm: MainThreadMarker,
+        manual: bool,
+        result: Result<UpdateCheckResult, String>,
+    ) {
+        let cfg = self.ivars().app_cfg.borrow().clone();
+        let releases_url = UpdateConfig::from_app_config(&cfg).releases_page_url();
+
+        match result {
+            Ok(UpdateCheckResult::UpToDate { current_version, .. }) => {
+                if manual {
+                    self.ivars().update_dialog_open.set(true);
+                    show_up_to_date_alert(mtm, &current_version);
+                    self.ivars().update_dialog_open.set(false);
+                }
+            }
+            Ok(UpdateCheckResult::UpdateAvailable {
+                current_version,
+                release,
+            }) => {
+                if !manual
+                    && cfg.skipped_update_version.as_deref() == Some(release.version.as_str())
+                {
+                    log::debug!("Skipping previously dismissed update v{}", release.version);
+                    return;
+                }
+                let target = detect_current_install_target().ok();
+                self.ivars().update_dialog_open.set(true);
+                let choice =
+                    show_update_available_alert(mtm, &current_version, &release, target.as_ref());
+                self.ivars().update_dialog_open.set(false);
+
+                match choice {
+                    UpdatePromptChoice::InstallAndRelaunch => {
+                        self.start_update_install(release);
+                    }
+                    UpdatePromptChoice::OpenReleasePage => {
+                        open_url_in_browser(&release.html_url);
+                    }
+                    UpdatePromptChoice::SkipVersion => {
+                        let mut updated = self.ivars().app_cfg.borrow().clone();
+                        updated.skipped_update_version = Some(release.version.clone());
+                        let _ = updated.save_json(&AppConfig::native_config_path());
+                        *self.ivars().app_cfg.borrow_mut() = updated;
+                        self.show_toast_on_active_window(format!(
+                            "Skipped JTerm v{} (use Check for Updates… anytime)",
+                            release.version
+                        ));
+                    }
+                    UpdatePromptChoice::Later => {}
+                }
+            }
+            Err(err) => {
+                if manual {
+                    self.ivars().update_dialog_open.set(true);
+                    show_update_error_alert(mtm, "Update Check Failed", &err, &releases_url);
+                    self.ivars().update_dialog_open.set(false);
+                } else {
+                    log::warn!("Background update check failed: {err}");
+                }
+            }
+        }
+    }
+
+    fn handle_update_install_finished(
+        &self,
+        mtm: MainThreadMarker,
+        app: &NSApplication,
+        version: &str,
+        result: Result<InstallOutcome, String>,
+    ) {
+        let cfg = self.ivars().app_cfg.borrow().clone();
+        let releases_url = UpdateConfig::from_app_config(&cfg).releases_page_url();
+
+        match result {
+            Ok(InstallOutcome::InstalledAppBundle {
+                app_path,
+                version,
+                preserved_signing_identity,
+                ..
+            }) => {
+                if let Some(id) = preserved_signing_identity {
+                    log::info!("Preserved persistent signing identity '{id}' across upgrade");
+                }
+                self.show_toast_on_active_window(format!(
+                    "Installed JTerm v{version} — relaunching…"
+                ));
+                match spawn_macos_relaunch(&app_path) {
+                    Ok(()) => {
+                        app.terminate(None);
+                    }
+                    Err(e) => {
+                        self.ivars().update_dialog_open.set(true);
+                        show_update_error_alert(
+                            mtm,
+                            &format!("JTerm v{version} Installed"),
+                            &format!(
+                                "Update installed at {}, but automatic relaunch failed ({e}). Please restart JTerm.",
+                                app_path.display()
+                            ),
+                            &releases_url,
+                        );
+                        self.ivars().update_dialog_open.set(false);
+                    }
+                }
+            }
+            Ok(InstallOutcome::InstalledBinary {
+                binary_path,
+                version,
+                ..
+            }) => {
+                self.ivars().update_dialog_open.set(true);
+                show_binary_updated_alert(mtm, &version, &binary_path);
+                self.ivars().update_dialog_open.set(false);
+            }
+            Err(err) => {
+                self.ivars().update_dialog_open.set(true);
+                show_update_error_alert(
+                    mtm,
+                    &format!("Failed to Install JTerm v{version}"),
+                    &err,
+                    &releases_url,
+                );
+                self.ivars().update_dialog_open.set(false);
+            }
+        }
     }
 
     pub fn process_frame_tick(&self) {
@@ -393,6 +671,11 @@ impl AppController {
             if HOTKEY_TRIGGERED.swap(false, Ordering::AcqRel) {
                 self.toggle_hotkey_window(mtm);
             }
+
+            if self.ivars().prefs.take_check_updates_requested() {
+                self.start_update_check(true);
+            }
+            self.process_update_messages(mtm, &app);
 
             // Apply live Preferences panel edits to all open windows (never hold RefCell across AppKit calls)
             if let Some(updated_cfg) = self.ivars().prefs.take_pending_config() {
@@ -731,6 +1014,14 @@ fn build_menu_bar(
     add_item(&app_menu, "Settings…", sel!(menuPreferences:), ",", cmd, tgt);
     add_item(
         &app_menu,
+        "Check for Updates…",
+        sel!(menuCheckForUpdates:),
+        "",
+        none,
+        tgt,
+    );
+    add_item(
+        &app_menu,
         "Request Screen Recording Access…",
         sel!(menuRequestScreenRecording:),
         "",
@@ -836,6 +1127,7 @@ pub fn run_macos_app(cfg: AppConfig) {
     // PTY output, AppKit delegates, hotkeys, and exact one-shot deadlines drive all wakeups so
     // macOS achieves 0.00 idle wakeups/sec and full Apple Silicon App Nap energy efficiency!)
     controller.spawn_window(mtm, false);
+    controller.maybe_start_auto_update_check();
     schedule_main_wakeup();
 
     #[allow(deprecated)]
